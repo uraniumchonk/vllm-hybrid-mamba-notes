@@ -12,6 +12,9 @@ E034), since 17:14 that day. Hardware since 2026-11-17 is a Ryzen 9 5900X with G
 a 300 W limit. Measurements in this file are from the earlier machine (Ryzen 5 5600,
 GPUs at 250 W) unless a line gives another date. The two periods are not a software comparison.
 
+2026-12-05: the live model is Qwen4-35B-A3B on vLLM PR #71659 with our patches (README,
+section Qwen4-35B-A3B). Its bring-up notes are [§11b](#11b-qwen4-35b-a3b-bring-up-on-2-rtx-3090-2026-12-04-to-2026-12-05).
+
 This is not an upstream design doc. It is what we measured, what
 broke, and which GitHub issues match. Numbers below are from the
 machine of that date unless marked otherwise.
@@ -630,6 +633,83 @@ Rollback: move the backed-up `nvidia*.ko*` files back into
 and reboot.
 
 Report + tables: [reports/gpu_p2p_vs_host_staging_20260911.html](reports/gpu_p2p_vs_host_staging_20260911.html).
+
+---
+
+## 11b. Qwen4-35B-A3B bring-up on 2× RTX 3090 (2026-12-04 to 2026-12-05)
+
+Same machine as the README rows of 2026-11-28 (Ryzen 9 5900X, both cards at 300 W, PCIe
+without NVLink). vLLM PR #71659, W4A16 checkpoint with an FP8 PLE table read from NVMe.
+"Window N" is test window N of the README section; the speed sweep is the one described
+there (six prompts, 512 tokens, temperature 0, one run per level unless stated).
+
+**Fresh venv: FlashInfer JIT fails at link time.** The first arm did not start:
+`/usr/bin/ld: cannot find -lcudart`. The CUDA 13 wheel in a new venv had
+`nvidia/cu13/lib/libcudart.so.13` but no `libcudart.so` and no `lib64`. Two links fix it:
+`lib/libcudart.so -> libcudart.so.13` and `lib64 -> lib`.
+
+**Upstream PLE disk read stalls the GPU every step.** With `--engram-config.disk_offload true`
+the upstream reader stages the rows on the host and synchronizes the stream each step. In a
+CUDA trace at 1 stream, the gaps between `Memcpy DtoH` and `Memcpy HtoD` all sat inside the
+row gather, and the full-graph launch that async scheduling normally hides moved into the
+critical path. At 16 streams the host read was about 6–7 ms per step for 512 rows. Our
+switches move the read onto a side stream with native threads (`VLLM_MEOW_PLE_ASYNC=1`) and
+then overlap it with the rest of the step (`VLLM_MEOW_PLE_OVERLAP=1`).
+
+**Where the PLE table sits matters, at high concurrency.** Same async reader (window 6: 4
+threads, table on an older NVMe; window 7: 32 threads, table on a WD SN850X), MTP 1, tok/s
+at 1 / 4 / 16 streams: 195.6 / 567.5 / 1,162.1 → 218.0 / 585.3 / 1,494.3. Drive and thread
+count changed together. Window 21, MTP 2, mean of 2 runs, tok/s at 1 / 2 / 4 / 8:
+
+| PLE read path | tok/s |
+|---|---|
+| upstream synchronous read from the SN850X | 263.1 / 441.7 / 695.7 / 1,011.4 |
+| + async read | 268.6 / 432.9 / 707.3 / 1,042.4 |
+| + overlap (production) | 271.9 / 446.8 / 711.9 / 1,079.4 |
+| table in pinned host RAM, LMCache server stopped | 274.0 / 458.1 / 751.4 / 1,060.2 |
+| overlap, LMCache server stopped | 272.5 / 448.6 / 733.2 / 1,070.2 |
+| overlap, table dropped from the page cache, LMCache stopped (1 run) | 275.8 / 453.4 / 723.9 / 1,041.1 |
+
+Reading the table from NVMe with overlap was within run spread of keeping it in pinned RAM,
+so we keep it on NVMe and leave the 20 GB of RAM to LMCache. A RAM row cache of 0.5–1 GiB
+(window 14) made no difference we could separate from run spread.
+
+**MTP draft length.** Window 9, tok/s at 1 / 2 / 4 / 8 (accepted draft tokens per step at 1):
+MTP 1 213.3 / 372.1 / 618.7 / 1,002.5 (0.78); MTP 2 232.2 / 372.8 / 635.0 / 1,001.9 (1.13);
+MTP 3 225.0 / 350.2 / 611.6 / 852.9 (1.27). MTP 2 is the best or tied at every level; MTP 3
+loses at 8. We run MTP 2.
+
+**DFlash2 + FP8 KV did not start** at max length 262,144: `3.13 GiB KV cache is needed ...
+larger than the available KV cache memory (1.82 GiB)` (window 2, `--block-size 2304`). The
+same drafter with BF16 KV started. Cause not examined.
+
+**FP8 KV + LMCache needs a larger batch.** With FP8 KV the hybrid block becomes 2,176 tokens,
+and vLLM refuses to start: `Mamba-hybrid models with LMCache require max_num_batched_tokens
+>= block_size` (window 28). From the source, it needs `--max-num-batched-tokens 4352` and an
+LMCache chunk of 2,176; we did not run that. Production runs BF16 KV (README, KV pool).
+
+**MoE output is not repeatable by default.** Same server, same request sent alone three
+times, greedy: 0 of 560 prompt positions bit-equal between repeats, top-5 KL mean 0.056–0.061,
+0–1 of 14 generations identical (window 13). The MoE alignment kernel places each token's
+routes with an atomic counter, so the order inside an expert segment, and with it the BF16
+sums, changes from run to run. `VLLM_MEOW_MOE_DET_ALIGN=1` sorts each segment: 560 of 560
+bit-equal, 14 of 14 identical, at 196.2 / 335.1 / 546.6 / 859.1 tok/s against 253.8 / 413.0
+/ 682.2 / 1,041.7 without it (window 13, 1 / 2 / 4 / 8). Two server starts still differ (README,
+MoE determinism floor). Measure patches on this model against a floor, never against zero.
+
+**LMCache retrieve race at 6 agents.** 2 of 36 restores failed with `Some keys not found
+during retrieve!` (window 36). Fix and cause in the README (Long conversations with LMCache).
+vLLM's `kv_load_failure_policy` defaults to `fail`; set `recompute`.
+
+**`--prefix-match-unit 64` and LMCache restores.** With the 64-token grid, the last full
+chunk of a prompt had no recurrent state in LMCache, so a restore stopped at the last
+checkpoint: 13,056 tokens restored where 15,232 were expected (window 30). The production
+switch `VLLM_MEOW_KV_B4=1` exports that state in the same forward. The restore count with it
+on was not measured again in these windows.
+
+**Not tested on this model:** other GPUs or card counts, NVLink, thinking on, more than 8
+concurrent requests in the decision runs, a task benchmark (quality is NLL and top-5 KL on
+short passages and chat replies), a calibrated DFlash2 drafter.
 
 ---
 
