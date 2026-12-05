@@ -8,10 +8,10 @@ Benchmarks, configurations, and failure modes for hybrid Gated DeltaNet models o
 
 | Section | Era | What's inside |
 |---|---|---|
-| [**Qwen4-35B-A3B**](#qwen4-35b-a3b-live-since-2026-12-05) | **Live** *(since 2026-12-05)* | Upstream vs patches (1–8 req), step-time ladder, typev2 vs 27B, FP8 vs BF16 PLE, long-context LMCache, KV pool, MoE noise floor |
-| [**Traps on this stack**](#traps-on-this-stack) | Ongoing | Build, `torch.compile`, profiler, and determinism pitfalls |
-| [**Qwen3.8-27B stack**](#qwen38-27b-stack-patch-set-v2-2026-11-28--2026-12-05) | Previous *(2026-08 → 2026-12-05)* | Patch set v2 results, LMCache, and earlier unpatched TP2/TP4/P2P/drafter sweeps (folded) |
-| [**History & older reports**](#history) | Archive | Chronological stack timeline, HTML reports, and [`FIELD_NOTES.md`](FIELD_NOTES.md) |
+| [**Qwen4-35B-A3B**](#qwen4-35b-a3b-live-since-2026-12-05) | **Live**<br>*(since 2026-12-05)* | Upstream vs patches (1–8 req), step-time ladder, typev2 vs 27B,<br>FP8 vs BF16 PLE, long-context LMCache, KV pool, MoE noise floor |
+| [**Traps on this stack**](#traps-on-this-stack) | Ongoing | Build, torch.compile, profiler, and determinism pitfalls |
+| [**Qwen3.8-27B stack**](#qwen38-27b-stack-patch-set-v2-2026-11-28--2026-12-05) | Previous<br>*(2026-08 → 12-05)* | Patch set v2 results, LMCache, and earlier unpatched<br>TP2/TP4/P2P/drafter sweeps (folded) |
+| [**History & older reports**](#history) | Archive | Chronological stack timeline, HTML reports, and [FIELD_NOTES.md](FIELD_NOTES.md) |
 
 ---
 
@@ -28,12 +28,12 @@ On **2026-12-05 at 07:47**, Qwen4-35B-A3B replaced Qwen3.8-27B on the same two R
 
 Test window 37 (2026-12-05, all three arms in one window, one run per level). Aggregate tok/s with decode step time in parentheses:
 
-| Requests | No patches (MTP off) | Third-party README (MTP 1) | Our patches (MTP 2) | vs no patches | vs third-party |
+| Requests | No patches<br>*(MTP off)* | Third-party README<br>*(MTP 1)* | Our patches<br>*(MTP 2)* | vs no patches | vs third-party |
 |---:|---:|---:|---:|---:|---:|
-| **1** | 125.1 *(7.92 ms)* | 173.1 *(10.08 ms)* | **282.0** *(7.49 ms)* | **2.25×** | **1.63×** |
-| **2** | 222.3 *(8.87 ms)* | 293.1 *(11.31 ms)* | **457.8** *(8.36 ms)* | **2.06×** | **1.56×** |
-| **4** | 387.1 *(10.16 ms)* | 523.7 *(12.96 ms)* | **741.4** *(10.46 ms)* | **1.92×** | **1.42×** |
-| **8** | 630.7 *(12.40 ms)* | 779.4 *(16.62 ms)* | **1,130.3** *(13.61 ms)* | **1.79×** | **1.45×** |
+| **1** | 125.1<br>*(7.92 ms)* | 173.1<br>*(10.08 ms)* | **282.0**<br>*(7.49 ms)* | **2.25×** | **1.63×** |
+| **2** | 222.3<br>*(8.87 ms)* | 293.1<br>*(11.31 ms)* | **457.8**<br>*(8.36 ms)* | **2.06×** | **1.56×** |
+| **4** | 387.1<br>*(10.16 ms)* | 523.7<br>*(12.96 ms)* | **741.4**<br>*(10.46 ms)* | **1.92×** | **1.42×** |
+| **8** | 630.7<br>*(12.40 ms)* | 779.4<br>*(16.62 ms)* | **1,130.3**<br>*(13.61 ms)* | **1.79×** | **1.45×** |
 
 - **No patches:** PR #71659 with only the `sm86` fix, NCCL P2P off, no custom all-reduce, MTP off, BF16 KV, upstream synchronous PLE read (short step, yields 1 token/step).
 - **Third-party README:** same build with MTP 1 and settings from [tonyd2wild/Qwen4-35B-A3B-RTX3090](https://github.com/tonyd2wild/Qwen4-35B-A3B-RTX3090) for cards without NVLink; 0.76–0.80 accepted draft tokens/step.
@@ -45,15 +45,15 @@ Test window 37 (2026-12-05, all three arms in one window, one run per level). Ag
 
 One request, cumulative stages across test windows (chart labels rounded to 0.1 ms):
 
-| Stage | Window | Step (ms) | Accepted / step | Per-stream tok/s | Runs |
+| Stage | Window | Step (ms) | Accepted<br>/ step | Per-stream<br>tok/s | Runs |
 |---|---:|---:|---:|---:|---:|
-| PR build, PCIe IPC all-reduce, MTP 1, our switches off | 3 | 9.67 | 0.94 | 200.3 | 1 |
-| + TP sample broadcast, text embeds, short GDN prefill, NVFP4 draft `lm_head`, local argmax | 3 | 8.33 | 0.95 | 233.6 | 1 |
+| PR build, PCIe IPC all-reduce, MTP 1<br>*(our switches off)* | 3 | 9.67 | 0.94 | 200.3 | 1 |
+| + TP sample broadcast, text embeds, short GDN prefill<br>+ NVFP4 draft lm_head, local argmax | 3 | 8.33 | 0.95 | 233.6 | 1 |
 | + PLE async read (SN850X, 32 threads), MTP 2 | 10 | 9.02 | 1.20 | 243.4 | 1 |
 | + small-M dense GEMM | 10 | 8.35 | 1.20 | 263.9 | 1 |
-| + fused MoE (≤ 16 tokens), fused epilogues, PLE overlap | 18 | 7.67 *(7.66, 7.68)* | 1.17–1.18 | 282.2, 284.7 | 2 |
-| + fused MoE rounds 2 & 3 (≤ 32 tokens), less host work between graphs | 28 | 7.47 *(7.47, 7.48)* | 1.12–1.13 | 283.8, 285.5 | 2 |
-| **Merged build, serving flags, test LMCache (production)** | **37** | **7.49** | **1.17** | **290.2** | **1** |
+| + fused MoE (≤ 16 tokens)<br>+ fused epilogues, PLE overlap | 18 | 7.67<br>*(7.66,&nbsp;7.68)* | 1.17–1.18 | 282.2<br>284.7 | 2 |
+| + fused MoE rounds 2 & 3 (≤ 32 tokens)<br>+ less host work between graphs | 28 | 7.47<br>*(7.47,&nbsp;7.48)* | 1.12–1.13 | 283.8<br>285.5 | 2 |
+| **Merged build, serving flags, test LMCache**<br>*(production)* | **37** | **7.49** | **1.17** | **290.2** | **1** |
 
 - Window 3 predated the six-prompt sweep (1-request level ran only the code prompt, with PLE on a slower NVMe); windows 10+ cover all six prompts.
 - Row 3 changes three things together (async PLE reader, faster NVMe, MTP 1 → 2): MTP 2 lengthens the step slightly while increasing per-stream tok/s from 233.6 to 243.4.
@@ -126,7 +126,7 @@ The target's code and tokenizer files are the official ones; its `config.json` d
 
 [`typev2`](https://github.com/uraniumchonk/llm-engine-qwen-optimization/blob/main/skills/measurement/references/typev2-method.md) suite sent directly to the test server (256 max tokens, temp 0, 2 repeats, mean shown). 35B arms ran in window 39 (2026-12-05); 27B column is patch set v2 from 2026-11-28 ([Qwen3.8-27B stack](#qwen38-27b-stack-patch-set-v2-2026-11-28--2026-12-05)). `1` = per-stream decode tok/s; `1*` = aggregate tok/s (TTFT included) when content timing was absent; `4` = 4-stream batch aggregate.
 
-| Prompt type | 27B v2 (DFlash2 K=7)<br>`1 / 4` | 35B baseline (MTP off)<br>`1* / 4` | 35B DFlash2 K=7†<br>`1* / 4` | 35B production (MTP 2)<br>`1 / 1* / 4` |
+| Prompt type | 27B v2 (DFlash2 K=7)<br>*(1 / 4 streams)* | 35B baseline (MTP off)<br>*(1* / 4 streams)* | 35B DFlash2 K=7†<br>*(1* / 4 streams)* | 35B production (MTP 2)<br>*(1 / 1* / 4 streams)* |
 |---|---:|---:|---:|---:|
 | **numeric** | 507.4 / 1,088.1 | 124.7 / 396.9 | 602.1 / 1,634.8 | 329.1 / 309.5 / 929.1 |
 | **code** | 434.4 / 670.4 | 124.1 / 393.9 | 281.1 / 780.2 | 334.5 / 283.8 / 774.7 |
@@ -145,14 +145,14 @@ The target's code and tokenizer files are the official ones; its `config.json` d
 
 Test window 41 (2026-12-05). Warm order: FP8, BF16, BF16, FP8; cold arms evicted both tables from the page cache right before running.
 
-| Arm | 1 / 2 / 4 / 8 requests (tok/s) | Step at 1 req |
-|---|---:|---:|
-| FP8, warm, run 1 | 287.6 / 476.9 / 742.8 / 1,114.4 | 7.44 ms |
-| BF16, warm, run 1 | 283.2 / 462.8 / 732.8 / 1,094.0 | 7.54 ms |
-| BF16, warm, run 2 | 283.1 / 452.9 / 727.6 / 1,138.8 | 7.51 ms |
-| FP8, warm, run 2 | 284.8 / 485.3 / 738.6 / 1,148.7 | 7.46 ms |
-| FP8, cold | 287.1 / 463.4 / 744.8 / 1,091.1 | 7.55 ms |
-| BF16, cold | 285.2 / 467.3 / 727.0 / 1,128.4 | 7.56 ms |
+| Arm | 1 req | 2 req | 4 req | 8 req | Step (1 req) |
+|---|---:|---:|---:|---:|---:|
+| FP8, warm, run 1 | 287.6 | 476.9 | 742.8 | 1,114.4 | 7.44 ms |
+| BF16, warm, run 1 | 283.2 | 462.8 | 732.8 | 1,094.0 | 7.54 ms |
+| BF16, warm, run 2 | 283.1 | 452.9 | 727.6 | 1,138.8 | 7.51 ms |
+| FP8, warm, run 2 | 284.8 | 485.3 | 738.6 | 1,148.7 | 7.46 ms |
+| FP8, cold | 287.1 | 463.4 | 744.8 | 1,091.1 | 7.55 ms |
+| BF16, cold | 285.2 | 467.3 | 727.0 | 1,128.4 | 7.56 ms |
 
 Teacher-forced top-5 logprobs on frozen token IDs (bench: 885 tokens; chat: 7,300 reply tokens across 48 prompts; `VLLM_MEOW_MOE_DET_ALIGN=1` enabled so repeats within one server match, isolating the between-start floor):
 
@@ -165,13 +165,13 @@ Teacher-forced top-5 logprobs on frozen token IDs (bench: 885 tokens; chat: 7,30
 
 ### Long conversations with LMCache
 
-**Short agent turns on cached history** — parent builds 16K / 64K / 128K tokens (16,244 / 65,377 / 130,926 prompt tokens); 3 branches add +50 or +200 tokens of text (76–98 or 221–240 prompt tokens with chat template). Server TTFT, median of 3 branches (ms):
+**Short agent turns on cached history** — parent builds 16K / 64K / 128K tokens (16,244 / 65,377 / 130,926 prompt tokens); 3 branches add +50 or +200 tokens of text (76–98 or 221–240 prompt tokens with chat template). Server TTFT, median of 3 branches (baseline in window 32 vs production across 4 arms in window 37):
 
-| Cached history | No turn patches *(window 32)*<br>`+50 / +200` | Production stack *(window 37, 4 runs)*<br>`+50 / +200` |
-|---:|---:|---:|
-| **16K** | 124.7 / 120.3 ms | **42.9–45.2 / 54.3–60.9 ms** |
-| **64K** | 157.5 / 161.4 ms | **50.4–54.1 / 53.5–58.8 ms** |
-| **128K** | 203.4 / 203.0 ms | **62.3–67.1 / 68.9–73.0 ms** |
+| History | No turn patches<br>*(+50 tok)* | No turn patches<br>*(+200 tok)* | Production (4 runs)<br>*(+50 tok)* | Production (4 runs)<br>*(+200 tok)* |
+|---:|---:|---:|---:|---:|
+| **16K** | 124.7 ms | 120.3 ms | **42.9–45.2 ms** | **54.3–60.9 ms** |
+| **64K** | 157.5 ms | 161.4 ms | **50.4–54.1 ms** | **53.5–58.8 ms** |
+| **128K** | 203.4 ms | 203.0 ms | **62.3–67.1 ms** | **68.9–73.0 ms** |
 
 - Production range spans the medians of four window-37 arms with the same flags.
 - **Cold prefill (no cache):** 140,905 tokens in **16.4 s** (2 runs, window 22, ~8,570 prompt tok/s); 70,919 tokens in 8.0–8.2 s. By comparison, 27B v2 prefilled 128K at ~1,885 tok/s.
@@ -181,7 +181,7 @@ Teacher-forced top-5 logprobs on frozen token IDs (bench: 885 tokens; chat: 7,30
 | Arm | Failed requests |
 |---|---:|
 | LMCache with 27B patch set *(window 36)* | 2 of 36 |
-| + retrieve relock & `kv_load_failure_policy: recompute` *(window 36)* | **0 of 36** |
+| + retrieve relock & kv_load_failure_policy: recompute *(window 36)* | **0 of 36** |
 | Production stack *(window 37)* | **0 of 36** |
 
 - **Root cause:** local-skip lookup (`E033`) sent a lookup with a local hit that went stale before retrieve; the server had released read locks on the skipped chunks, another agent evicted them, and retrieve failed with `Some keys not found during retrieve`. Retrieve relock re-acquires locks on retrieve; `kv_load_failure_policy: recompute` replaces vLLM's default `fail` so any missed load recomputes instead of erroring.
@@ -190,8 +190,8 @@ Teacher-forced top-5 logprobs on frozen token IDs (bench: 885 tokens; chat: 7,30
 
 | Setup | Model | KV dtype | Max len | Seqs | Util | LMCache | Pool tokens |
 |---|---|---|---:|---:|---:|---|---:|
-| **35B production** *(window 37)* | Qwen4-35B-A3B | BF16 | 262,144 | 8 | 0.92 | attached | **597,328** |
-| **27B v2** *(2026-12-02)* | Qwen3.8-27B | FP8 | 256,000 | 6 | 0.86 | off | 462,666 |
+| **35B production**<br>*(window 37)* | Qwen4-35B-A3B | BF16 | 262,144 | 8 | 0.92 | attached | **597,328** |
+| **27B v2**<br>*(2026-12-02)* | Qwen3.8-27B | FP8 | 256,000 | 6 | 0.86 | off | 462,666 |
 
 - Start-log readings (not a controlled comparison; settings differ beyond the model).
 - **Why BF16 KV on 35B:** FP8 KV expanded the pool to 995,039 tokens (at 0.94 without LMCache, window 25), but slowed decode by **5.6 / 7.5 / 7.9 / 8.8%** at 1 / 2 / 4 / 8 requests (window 20, 2 runs per arm).
@@ -331,7 +331,7 @@ Same unpatched 0.33.0 read 27.10–27.47 ms then vs 25.11–26.03 ms on 2026-11-
 | + E003 | 21.77–22.10 | 2026-11-03 |
 | + E005 | 21.0–21.3 | 2026-11-03 |
 | + E006a/b/c | 19.74–19.91 | 2026-11-04 |
-| + CPU governor `performance` | 19.58–19.71 | 2026-11-04 |
+| + CPU governor performance | 19.58–19.71 | 2026-11-04 |
 | + FlashInfer PCIe IPC all-reduce (2026-11-04 production set) | 19.28–19.42 | 2026-11-04 |
 | *Reference: vLLM 0.33.0 without speculative decoding (1 tok/step)* | *14.23–14.31* | *2026-11-03* |
 
@@ -341,20 +341,20 @@ Same unpatched 0.33.0 read 27.10–27.47 ms then vs 25.11–26.03 ms on 2026-11-
 
 Decode tok/s per stream, [`typev2`](https://github.com/uraniumchonk/llm-engine-qwen-optimization/blob/main/skills/measurement/references/typev2-method.md) suite (256 max tokens, temp 0, direct to test instance, LMCache off, 2 repeats each, mean + individual readings):
 
-| Type | Streams | 0.33.0, no patches (readings) | 0.33.0 + patches v2 (readings) | Change |
+| Type | Streams | 0.33.0, no patches<br>*(readings)* | 0.33.0 + patches v2<br>*(readings)* | Change |
 |---|---:|---:|---:|---:|
-| code | 1 | 269.4 (257.3, 281.4) | 434.4 (410.6, 458.1) | +61% |
-| code | 4 | 228.6 (226.7, 230.4) | 294.9 (290.2, 299.5) | +29% |
-| numeric | 1 | 312.1 (307.7, 316.6) | 507.4 (507.2, 507.6) | +63% |
-| numeric | 4 | 262.3 (261.3, 263.3) | 351.1 (348.1, 354.2) | +34% |
-| mixed | 1 | 105.1 (102.7, 107.4) | 164.7 (163.0, 166.4) | +57% |
-| mixed | 4 | 92.7 (91.8, 93.5) | 122.5 (121.1, 124.0) | +32% |
-| prose | 1 | 78.3 (72.1, 84.6) | 129.6 (126.8, 132.3) | +65% |
-| prose | 4 | 69.2 (68.7, 69.8) | 90.8 (89.7, 91.8) | +31% |
-| realjob | 1 | 177.2 (175.4, 178.9) | 281.6 (281.5, 281.6) | +59% |
-| realjob | 4 | 101.3 (87.0, 115.6) | 146.3 (118.3, 174.3) | +44% |
-| chitchat | 1 | 65.8 (61.3, 70.2) | 106.2 (99.2, 113.2) | +62% |
-| chitchat | 4 | 60.7 (59.0, 62.4) | 83.5 (82.0, 84.9) | +37% |
+| code | 1 | 269.4<br>*(257.3,&nbsp;281.4)* | 434.4<br>*(410.6,&nbsp;458.1)* | +61% |
+| code | 4 | 228.6<br>*(226.7,&nbsp;230.4)* | 294.9<br>*(290.2,&nbsp;299.5)* | +29% |
+| numeric | 1 | 312.1<br>*(307.7,&nbsp;316.6)* | 507.4<br>*(507.2,&nbsp;507.6)* | +63% |
+| numeric | 4 | 262.3<br>*(261.3,&nbsp;263.3)* | 351.1<br>*(348.1,&nbsp;354.2)* | +34% |
+| mixed | 1 | 105.1<br>*(102.7,&nbsp;107.4)* | 164.7<br>*(163.0,&nbsp;166.4)* | +57% |
+| mixed | 4 | 92.7<br>*(91.8,&nbsp;93.5)* | 122.5<br>*(121.1,&nbsp;124.0)* | +32% |
+| prose | 1 | 78.3<br>*(72.1,&nbsp;84.6)* | 129.6<br>*(126.8,&nbsp;132.3)* | +65% |
+| prose | 4 | 69.2<br>*(68.7,&nbsp;69.8)* | 90.8<br>*(89.7,&nbsp;91.8)* | +31% |
+| realjob | 1 | 177.2<br>*(175.4,&nbsp;178.9)* | 281.6<br>*(281.5,&nbsp;281.6)* | +59% |
+| realjob | 4 | 101.3<br>*(87.0,&nbsp;115.6)* | 146.3<br>*(118.3,&nbsp;174.3)* | +44% |
+| chitchat | 1 | 65.8<br>*(61.3,&nbsp;70.2)* | 106.2<br>*(99.2,&nbsp;113.2)* | +62% |
+| chitchat | 4 | 60.7<br>*(59.0,&nbsp;62.4)* | 83.5<br>*(82.0,&nbsp;84.9)* | +37% |
 
 - "No patches" = PyPI wheel with upstream defaults (drafter on FlashInfer, 1,600-token prefix blocks, no PCIe IPC, no fastokens).
 - Whole 4-stream batch aggregate tok/s (TTFT included): numeric 847 → 1,088, code 571 → 670, prose 214 → 286, mixed 324 → 420, realjob 187 → 252, chitchat 144 → 203 (+18% to +41%). The two `realjob` 4-stream readings have wide spread on both sides.
@@ -366,20 +366,20 @@ Decode tok/s per stream, [`typev2`](https://github.com/uraniumchonk/llm-engine-q
 
 Through production front end with LMCache on; 0.28.0 = 2026-08-28 stack (measured 2026-09-11, mean of 3 runs, range in brackets); 0.33.0 + patches = E003/E005/E006 + LMCache 0.5.6 + E014 (measured 2026-11-04, 1 run, before PCIe IPC; both at 250 W).
 
-| Type | Streams | 0.28.0, no patches (range) | 0.33.0 + patches | Change |
+| Type | Streams | 0.28.0, no patches<br>*(range)* | 0.33.0 + patches | Change |
 |---|---:|---:|---:|---:|
-| code | 1 | 265.3 (259.6–268.7) | 374.5 | +41% |
-| code | 4 | 176.6 (173.5–180.0) | 192.4 | +9% |
-| numeric | 1 | 290.9 (285.2–293.8) | 413.7 | +42% |
-| numeric | 4 | 215.7 (213.8–218.0) | 247.2 | +15% |
-| mixed | 1 | 97.0 (93.1–101.6) | 137.0 | +41% |
-| mixed | 4 | 76.1 (73.2–79.3) | 84.8 | +11% |
-| prose | 1 | 74.3 (66.0–79.7) | 103.1 | +39% |
-| prose | 4 | 56.3 (54.7–57.3) | 68.1 | +21% |
-| realjob | 1 | 159.1 (142.9–167.6) | 224.0 | +41% |
-| realjob | 4 | 77.9 (72.9–85.1) | 82.9 | +6% |
-| chitchat | 1 | 64.5 (59.3–67.4) | 89.3 | +39% |
-| chitchat | 4 | 62.9 (50.1–88.0) | 98.2 | +56% |
+| code | 1 | 265.3<br>*(259.6–268.7)* | 374.5 | +41% |
+| code | 4 | 176.6<br>*(173.5–180.0)* | 192.4 | +9% |
+| numeric | 1 | 290.9<br>*(285.2–293.8)* | 413.7 | +42% |
+| numeric | 4 | 215.7<br>*(213.8–218.0)* | 247.2 | +15% |
+| mixed | 1 | 97.0<br>*(93.1–101.6)* | 137.0 | +41% |
+| mixed | 4 | 76.1<br>*(73.2–79.3)* | 84.8 | +11% |
+| prose | 1 | 74.3<br>*(66.0–79.7)* | 103.1 | +39% |
+| prose | 4 | 56.3<br>*(54.7–57.3)* | 68.1 | +21% |
+| realjob | 1 | 159.1<br>*(142.9–167.6)* | 224.0 | +41% |
+| realjob | 4 | 77.9<br>*(72.9–85.1)* | 82.9 | +6% |
+| chitchat | 1 | 64.5<br>*(59.3–67.4)* | 89.3 | +39% |
+| chitchat | 4 | 62.9<br>*(50.1–88.0)* | 98.2 | +56% |
 
 - `realjob` and `chitchat` resent the same conversation history (no anti-cache nonce), so prefix cache could hit.
 - 2026-11-04: ITL p50 19.4–20.3 ms (1 stream), 29.9–32.2 ms (4 streams); draft acceptance 3,911 / 12,397 = 0.315.
@@ -399,12 +399,12 @@ vLLM 0.33.0 on 2026-11-03, prose prompts, before E006c: 1 stream 73.7 tok/s with
 
 Measured 2026-11-04 (before E030, E033, E034, and v2; `kv_probe` was not run on v2). Test server with production flags; vLLM prefix cache reset before each request so hits come only from LMCache:
 
-| | single object group (blend) | `--separate-object-groups` |
+| Metric | Single object group<br>*(blend)* | Separate object groups<br>*(--separate-object-groups)* |
 |---|---:|---:|
 | 71,899-token prompt, L1 hit (70,400 cached) | 3.02 s | **2.15 s** |
 | Same prompt, cold prefill | 48.6 s | 48.6 s |
-| L2 prefetch after server restart | 1,132.6 ms (88 keys) | **409.8 ms** (94 keys) |
-| L2 bytes per 1,600-token chunk per rank | 77,414,400 | 26,214,400 attn + 43,008,000 GDN + 8,192,000 drafter |
+| L2 prefetch after server restart | 1,132.6 ms<br>*(88 keys)* | **409.8 ms**<br>*(94 keys)* |
+| L2 bytes per 1,600-token chunk per rank | 77,414,400 | 26,214,400 attn<br>+ 43,008,000 GDN<br>+ 8,192,000 drafter |
 
 - With E014 (`K=4`), GDN and drafter objects store only at checkpoint chunks: test workload L2 bytes **−43%**, one 25K-token production request **−46%** ([E014 card](https://github.com/uraniumchonk/llm-engine-qwen-optimization/blob/main/qwen3.8-27b/lmcache/v0.5.6/README.md)).
 - GPU checksums matched on store and retrieve (**0 mismatches**) across all three object groups.
@@ -457,15 +457,15 @@ Chronological index of stacks and standalone reports:
 | Date | Stack | Where |
 |---|---|---|
 | **2026-12-05 →** | Qwen4-35B-A3B on vLLM PR #71659 + our patches, MTP 2, LMCache 0.5.6, TP2 | [Qwen4-35B-A3B](#qwen4-35b-a3b-live-since-2026-12-05) |
-| **2026-11-28 → 12-05** | vLLM 0.33.0 patch set v2 (v1 + E042–E047, E052, E053) + 10 switches, LMCache 0.5.6 + E014/E030/E033/E034, TP2 | [Qwen3.8-27B stack](#qwen38-27b-stack-patch-set-v2-2026-11-28--2026-12-05) |
-| **2026-11-14 → 11-28** | vLLM 0.33.0 + E003/E005/E006/E031, LMCache 0.5.6 + E014/E030/E033/E034, TP2 | [Qwen3.8-27B stack](#qwen38-27b-stack-patch-set-v2-2026-11-28--2026-12-05) |
-| **2026-11-04 → 11-13** | vLLM 0.33.0 + E003/E005/E006, LMCache 0.5.6 + E014, TP2 | [patch cards](https://github.com/uraniumchonk/llm-engine-qwen-optimization) |
-| **2026-09-16** | INT8 W8A16 on 4× RTX 3090 TP4, DFlash2-W8, 262K context; NCCL symmetric-memory A/B | [INT8 TP4 suite](reports/qwen38_int8_tp4_suite_20260916.html) ([preview](https://htmlpreview.github.io/?https://raw.githubusercontent.com/uraniumchonk/vllm-hybrid-mamba-notes/main/reports/qwen38_int8_tp4_suite_20260916.html)), [4-card 3-model](reports/4card_3model_20260916.html), [symm-mem A/B](reports/symm_ab_20260916.md) |
-| **2026-09-11** | PCIe P2P vs host staging: +22% decode on 2× RTX 3090 TP2 | [report](reports/gpu_p2p_vs_host_staging_20260911.html) ([preview](https://htmlpreview.github.io/?https://raw.githubusercontent.com/uraniumchonk/vllm-hybrid-mamba-notes/main/reports/gpu_p2p_vs_host_staging_20260911.html)), [FIELD_NOTES §11](FIELD_NOTES.md#11-pcie-p2p-vs-host-staging-smh--measured-22-decode-2026-09-11) |
-| **2026-08-28** | vLLM 0.28.0 + #54165 + #50885 + `_dense_kv_rows()`, LMCache 0.5.4rc5, DFlash2 K=7 | [report](reports/qwen38_0280_dflash2_lmcache_20260828.html) ([preview](https://htmlpreview.github.io/?https://raw.githubusercontent.com/uraniumchonk/vllm-hybrid-mamba-notes/main/reports/qwen38_0280_dflash2_lmcache_20260828.html)), details below |
+| **2026-11-28**<br>→ 12-05 | vLLM 0.33.0 patch set v2 (v1 + E042–E047, E052, E053) + 10 switches,<br>LMCache 0.5.6 + E014/E030/E033/E034, TP2 | [Qwen3.8-27B stack](#qwen38-27b-stack-patch-set-v2-2026-11-28--2026-12-05) |
+| **2026-11-14**<br>→ 11-28 | vLLM 0.33.0 + E003/E005/E006/E031,<br>LMCache 0.5.6 + E014/E030/E033/E034, TP2 | [Qwen3.8-27B stack](#qwen38-27b-stack-patch-set-v2-2026-11-28--2026-12-05) |
+| **2026-11-04**<br>→ 11-13 | vLLM 0.33.0 + E003/E005/E006, LMCache 0.5.6 + E014, TP2 | [patch cards](https://github.com/uraniumchonk/llm-engine-qwen-optimization) |
+| **2026-09-16** | INT8 W8A16 on 4× RTX 3090 TP4, DFlash2-W8, 262K context;<br>NCCL symmetric-memory A/B | • [INT8 TP4 suite](reports/qwen38_int8_tp4_suite_20260916.html) ([preview](https://htmlpreview.github.io/?https://raw.githubusercontent.com/uraniumchonk/vllm-hybrid-mamba-notes/main/reports/qwen38_int8_tp4_suite_20260916.html))<br>• [4-card 3-model](reports/4card_3model_20260916.html), [symm-mem A/B](reports/symm_ab_20260916.md) |
+| **2026-09-11** | PCIe P2P vs host staging: +22% decode on 2× RTX 3090 TP2 | • [report](reports/gpu_p2p_vs_host_staging_20260911.html) ([preview](https://htmlpreview.github.io/?https://raw.githubusercontent.com/uraniumchonk/vllm-hybrid-mamba-notes/main/reports/gpu_p2p_vs_host_staging_20260911.html))<br>• [FIELD_NOTES §11](FIELD_NOTES.md#11-pcie-p2p-vs-host-staging-smh--measured-22-decode-2026-09-11) |
+| **2026-08-28** | vLLM 0.28.0 + #54165 + #50885 + \_dense_kv_rows(),<br>LMCache 0.5.4rc5, DFlash2 K=7 | • [report](reports/qwen38_0280_dflash2_lmcache_20260828.html) ([preview](https://htmlpreview.github.io/?https://raw.githubusercontent.com/uraniumchonk/vllm-hybrid-mamba-notes/main/reports/qwen38_0280_dflash2_lmcache_20260828.html))<br>• details below |
 | **2026-08-19** | vLLM 0.27.1, drafter comparison (DFlash2, DSpark, MTP) | [report](reports/qwen38_int4_spec_drafter_compare_20260819.html) ([preview](https://htmlpreview.github.io/?https://raw.githubusercontent.com/uraniumchonk/vllm-hybrid-mamba-notes/main/reports/qwen38_int4_spec_drafter_compare_20260819.html)) |
-| **2026-08-18** | FP8 on RTX 3090 and RTX 3080 | [3090](reports/qwen38_fp8_forum_post_3090_20260818.html) ([preview](https://htmlpreview.github.io/?https://raw.githubusercontent.com/uraniumchonk/vllm-hybrid-mamba-notes/main/reports/qwen38_fp8_forum_post_3090_20260818.html)), [3080](reports/qwen38_fp8_forum_post.html) ([preview](https://htmlpreview.github.io/?https://raw.githubusercontent.com/uraniumchonk/vllm-hybrid-mamba-notes/main/reports/qwen38_fp8_forum_post.html)) |
-| **≤ 2026-08** | vLLM 0.25–0.28: MTP + prefix cache + LMCache failure modes, compatibility matrix, symptom lookup | [`FIELD_NOTES.md`](FIELD_NOTES.md) |
+| **2026-08-18** | FP8 on RTX 3090 and RTX 3080 | • [3090](reports/qwen38_fp8_forum_post_3090_20260818.html) ([preview](https://htmlpreview.github.io/?https://raw.githubusercontent.com/uraniumchonk/vllm-hybrid-mamba-notes/main/reports/qwen38_fp8_forum_post_3090_20260818.html))<br>• [3080](reports/qwen38_fp8_forum_post.html) ([preview](https://htmlpreview.github.io/?https://raw.githubusercontent.com/uraniumchonk/vllm-hybrid-mamba-notes/main/reports/qwen38_fp8_forum_post.html)) |
+| **≤ 2026-08** | vLLM 0.25–0.28: MTP + prefix cache + LMCache failure modes,<br>compatibility matrix, symptom lookup | [FIELD_NOTES.md](FIELD_NOTES.md) |
 
 <details>
 <summary><strong>The vLLM 0.28.0 TP2 stack (2026-08-28)</strong></summary>
