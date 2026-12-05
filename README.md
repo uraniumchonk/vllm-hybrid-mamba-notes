@@ -1,6 +1,6 @@
 # vLLM hybrid Mamba / GDN field notes
 
-Benchmarks, configurations, and failure modes for hybrid Gated DeltaNet models on vLLM + LMCache (**2× RTX 3090, TP2 over PCIe, no NVLink**). Last updated **2026-12-05**.
+Benchmarks, configurations, and failure modes for hybrid Gated DeltaNet models on vLLM + LMCache (**2× RTX 3090, TP2 over PCIe with peer-to-peer through a switch, no NVLink**). Last updated **2026-12-05**.
 
 > **Companion repo:** Patch files, per-patch cards, and the coding-agent porting guide live in [llm-engine-qwen-optimization](https://github.com/uraniumchonk/llm-engine-qwen-optimization) (`qwen4-35b-a3b/` and `qwen3.8-27b/`). This repo holds the detailed measurements and history.
 
@@ -116,6 +116,7 @@ The target's code and tokenizer files are the official ones; its `config.json` d
 <summary><strong>How these numbers were taken (rig, test windows, speed sweep)</strong></summary>
 
 - **Machine:** 2× RTX 3090 24 GB on PCIe without NVLink, TP2, both cards at a 300 W limit, Ryzen 9 5900X, 125 GB RAM. No other GPU, card count, or machine.
+- **GPU interconnect:** P2P on through a PCIe Gen4 switch (Broadcom PEX88096), NVIDIA open kernel modules 610.43.02 with the GeForce P2P patch; about 26 GB/s per direction. Setup, gains and traps: [hardware/pcie-p2p.md](https://github.com/uraniumchonk/llm-engine-qwen-optimization/blob/main/hardware/pcie-p2p.md).
 - **Test windows:** each window is one session with the live server stopped and arms run back-to-back, numbered from the evening of 2026-12-04 to 07:33 on 2026-12-05. Changes are compared within a single window where possible. Same-arm variance reached up to 6.6% between windows (windows 2 vs 3, 1 request) and 3.8% within one window (window 18).
 - **Speed sweep:** the six prompts from [tonyd2wild/Qwen4-35B-A3B-RTX3090](https://github.com/tonyd2wild/Qwen4-35B-A3B-RTX3090) (code, prose, a list, arithmetic, product text, translation), each behind a random prefix so prefix cache never helps; 512 output tokens, `ignore_eos`, temperature 0, thinking off. At `n` concurrent requests the sweep runs `ceil(6/n)` rounds covering all six prompts. Aggregate tok/s = all output tokens / wall time (TTFT included); one run per level unless noted.
 - **Step time:** `1000 × (1 + accepted draft tokens per step) / per-stream decode tok/s`, from the same sweep. MTP 2 verifies 3 positions per step; MTP 1 verifies 2.
@@ -427,6 +428,8 @@ Measured 2026-11-04 (before E030, E033, E034, and v2; `kv_probe` was not run on 
 vLLM 0.28.0, 2026-09-16, one run per bar, 256 max tokens, temp 0. 2 GPUs = TP2, 4 GPUs = TP4; INT4 = AWQ-INT4 + DFlash2 K=7; INT8 = W8A16 + DFlash2-W8 K=7. Three 2-GPU runs on 2026-09-11 differed by about ±3%.
 
 #### PCIe P2P
+
+The GeForce cards have no NVLink bridge; P2P comes from a PCIe switch plus NVIDIA's open kernel modules with the GeForce P2P patch ([how, and the traps](https://github.com/uraniumchonk/llm-engine-qwen-optimization/blob/main/hardware/pcie-p2p.md)).
 
 ![Host staging vs PCIe P2P, 2 GPUs](images/p2p_vs_host_staging_2gpu_20261109.svg)
 

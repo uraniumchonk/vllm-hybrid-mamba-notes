@@ -603,6 +603,12 @@ NVIDIA's open kernel modules with the GeForce P2P patch from
 (branches such as `570.133.20-p2p`), ported to driver 610.43.02. The module
 version must match the installed user-space driver.
 
+Correction, 2026-12-05: the module we build for driver 610.43.02 comes from
+[aikitoria/open-gpu-kernel-modules](https://github.com/aikitoria/open-gpu-kernel-modules),
+branch `610.43.02-p2p` ("Combined P2P mod based on the one by geohot, 5090 support by
+nimlgen, NVLink support by valdemardi"); tinygrad's branches hold geohot's original patch.
+Full write-up with the PCIe switch, transport numbers and five traps: [hardware/pcie-p2p.md](https://github.com/uraniumchonk/llm-engine-qwen-optimization/blob/main/hardware/pcie-p2p.md).
+
 ```bash
 # needs linux-headers for the running kernel
 cd open-gpu-kernel-modules                 # your P2P-patched checkout
