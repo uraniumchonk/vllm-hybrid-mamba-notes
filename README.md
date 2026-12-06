@@ -85,6 +85,9 @@ vLLM PR #71659 (Qwen4 MoE support; approved, not in a release on 2026-12-05), he
   + recurrent states released once LMCache stored them        VLLM_MEOW_KV_EVICT_STORED=1
   + state at the last chunk boundary exported for LMCache     VLLM_MEOW_KV_B4=1
   + reasoning-effort names and assistant prefill accepted     VLLM_MEOW_QWEN4_THINK=1, VLLM_MEOW_QWEN4_PREFILL=1
+  uncensored switch (E059 card in the patch repo, qwen4-35b-a3b/vllm/pr71659-23ead69;
+  production runs it through unpublished research code):
+  + refusal directions removed, second model name, a = 1.5    VLLM_MEOW_ABL_VEC=<heretic-ablation.safetensors>
   upstream switches:
   all-reduce: FlashInfer PCIe IPC                             VLLM_ALLREDUCE_USE_FLASHINFER_PCIE_IPC=1
   MTP draft lm_head in NVFP4                                  speculative-config draft_lm_head_quantization nvfp4
