@@ -37,7 +37,7 @@ Test window f35 (2026-12-11 06:15–06:45): v1 first, then v2, each a fresh engi
 
 v2's step is shorter even though it drafts one token more, and it accepts 15% more draft tokens per step. This replay and the tables below are the v2-vs-v1 comparison; the temperature-0 sweep further down compares with window 37 and undersells v2 on sampled traffic.
 
-![Qwen4-35B-A3B typev2, v1 vs v2: decode tok/s at 1 request, aggregate tok/s at 4 and 8 requests](images/qwen4_35b_typev2_v1_vs_v2_20261211.svg)
+![Qwen4-35B-A3B output types (typev2), v1 vs v2: decode tok/s at 1 request](images/qwen4_35b_typev2_v1_to_v2_20261211.svg)
 
 **Output types (`typev2`)**, 256 max tokens, temperature 0, thinking off, 2 repeats in one run (mean shown). `1 req` = per-stream decode tok/s; `4 req` / `8 req` = batch aggregate tok/s (TTFT included):
 
@@ -53,7 +53,7 @@ v2's step is shorter even though it drafts one token more, and it accepts 15% mo
 - At 1 request the aggregate (TTFT included) moves `+29.0%` numeric, `+16.5%` code, `+5.0%` mixed, `+2.5%` realjob, `+2.2%` prose, `−8.8%` chitchat (`chitchat` stops at 44–57 tokens, so aggregate is mostly TTFT).
 - **† Repeat spread:** in other windows the same build's `realjob` and `chitchat` cells moved by up to ~30% between repeat runs (`code` and `numeric` under 3%), so one run does not separate builds on those two types.
 
-![Qwen4-35B-A3B long prompts, v1 vs v2: decode tok/s at 16K-254K prompt tokens and time to first token](images/qwen4_35b_long_context_v1_vs_v2_20261211.svg)
+![Qwen4-35B-A3B long prompts, v1 vs v2: decode tok/s at 16K to 254K prompt tokens and 1K to 8K output tokens](images/qwen4_35b_long_prompts_v1_to_v2_20261211.svg)
 
 **Long prompts**, 1 request, prompts of 16,374 / 65,527 / 131,062 / 253,885 tokens, output forced to 1K / 4K / 8K tokens, server-default sampling (temp 0.7, top-p 0.88, top-k 20). Decode tok/s with accepted draft tokens/step below:
 
@@ -80,9 +80,9 @@ v2 was 2.7–10% slower in this single run (9,200–10,700 prompt tok/s for v1 v
 
 ### Upstream vs our patches, 1 to 8 requests
 
-![Qwen4-35B-A3B on 2x RTX 3090: upstream, 12-05 patches, v1 and v2, tok/s at 1-8 requests (two test windows)](images/qwen4_35b_toks_upstream_v1_v2_20261211.svg)
+![Qwen4-35B-A3B on 2x RTX 3090: upstream build without patches vs our patches (v2), aggregate tok/s at 1-8 requests](images/qwen4_35b_toks_upstream_vs_v2_20261211.svg)
 
-The chart joins two windows: **window 37** (2026-12-05) for the three upstream-vs-patches arms and **window f35** (2026-12-11) for v1 and v2. Compare bars within one window; machine load differs between windows. *(The 2026-12-05 chart remains in [`images/`](images/qwen4_35b_toks_upstream_vs_patches_20261205.svg).)*
+The chart shows the two ends: the upstream build without patches from **window 37** (2026-12-05) and v2 from **window f35** (2026-12-11), the same six prompts at temperature 0. Machine load differs between the two windows, so the tables below keep each window's arms together and give ratios within one window only. *(The 2026-12-05 chart with all three arms of window 37 remains in [`images/`](images/qwen4_35b_toks_upstream_vs_patches_20261205.svg).)*
 
 **Window 37 (2026-12-05)** — all three arms back-to-back, one run per level. Aggregate tok/s with decode step time below:
 
