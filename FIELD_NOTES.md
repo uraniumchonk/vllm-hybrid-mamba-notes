@@ -15,6 +15,9 @@ GPUs at 250 W) unless a line gives another date. The two periods are not a softw
 2026-12-05: the live model is Qwen4-35B-A3B on vLLM PR #71659 with our patches (README,
 section Qwen4-35B-A3B). Its bring-up notes are [§11b](#11b-qwen4-35b-a3b-bring-up-on-2-rtx-3090-2026-12-04-to-2026-12-05).
 
+2026-12-11: the live stack is v2 (sampled MTP drafts with block verification, 11 new switches,
+a scheduler guard). What the v2 work found is [§11c](#11c-qwen4-35b-a3b-v2-drafting-kernels-and-a-scheduler-race-2026-12-08-to-2026-12-11).
+
 This is not an upstream design doc. It is what we measured, what
 broke, and which GitHub issues match. Numbers below are from the
 machine of that date unless marked otherwise.
@@ -716,6 +719,174 @@ on was not measured again in these windows.
 **Not tested on this model:** other GPUs or card counts, NVLink, thinking on, more than 8
 concurrent requests in the decision runs, a task benchmark (quality is NLL and top-5 KL on
 short passages and chat replies), a calibrated DFlash2 drafter.
+
+## 11c. Qwen4-35B-A3B v2: drafting, kernels and a scheduler race (2026-12-08 to 2026-12-11)
+
+Same machine and model as §11b. v1 and v2 are named in the README (Qwen4-35B-A3B section).
+"Window fN" is test window N of the v2 series: one session, live server stopped, arms back to
+back (README, How these numbers were taken). Unless a line says otherwise the measure is a
+**sampled replay** of 81 recorded agent requests at their own sampling settings, one request
+at a time: decode tok/s over the requests, step = decode time / draft steps. The public
+v1-vs-v2 numbers are window f35, one run per version; most lines below are also one run, or
+two interleaved runs where marked. The replay's tok/s moves about 2.5% between runs of one
+build and its acceptance about 3.6%, so single-run differences under that are noise.
+
+**Why sampled drafts accept more.** With greedy drafts the MTP head proposes its argmax, and a
+target that samples (temperature 0.7, top-k 20, top-p 0.88 by default here) accepts it with
+probability p(draft). With drafts sampled from the head's distribution q and rejection
+sampling, a position is accepted with probability Σ min(p, q), which is larger whenever the
+target spreads its mass. Upstream's probabilistic path applies only the temperature to q, so q
+keeps mass on tokens the request's top-k / top-p removes from p, and every such draft is
+rejected. Steps, all at one request with 3 drafts:
+
+| Change | Accepted / step | tok/s | Step | Window |
+|---|---:|---:|---:|---|
+| greedy drafts | 1.811 | 327.9 | 8.57 ms | f3 |
+| upstream probabilistic drafts | 1.890 | 327.6 | 8.82 ms | f3 |
+| + upstream block verification | 1.911 | 329.5 | 8.83 ms | f3 |
+| greedy, 64K draft head, split GDN verify *(pair mean)* | 1.751 | 341.1 | | f9 |
+| probabilistic + block, q cut to the request's top-k / top-p *(pair mean)* | 1.919 | 351.3 | +0.25 ms | f9 |
+| the same cut built in two kernels *(pair means)* | | 360.1 vs 344.5 greedy | 8.13 vs 8.06–8.17 ms | f10 |
+
+- The first version gathered the full-vocabulary draft logits every draft step, which ate
+  most of the gain (+0.25 ms per step). The two-kernel version all-gathers each rank's top K
+  draft logits, ranks and cuts them, draws the token with the same Gumbel noise as upstream's
+  sampler and writes the kept values into the draft-logits row the rejection sampler reads,
+  so the output distribution does not change. K = 32 instead of 64: step −0.14 ms, paired
+  acceptance ratio 1.000 (f19); with K = 32 the kept set is the same whenever top_k ≤ 32.
+- Block verification (upstream's `rejection_sample_method: "block"`) adds 1.1% acceptance on
+  top in f3.
+- 4 and 8 requests: no step cost beyond the run-to-run spread; at 4 requests the median
+  request decodes 5.2% faster with 3.2% more accepted (f11).
+- **Temperature 0 loses.** Greedy drafts are what a temperature-0 target wants; with sampled
+  drafts the temperature-0 sweep ran 340–346 tok/s against 382–388 with greedy drafts
+  (f13, two runs each). Those requests were 1.6% of our traffic in the week before the swap.
+  v2 drafts the same way for every request; the README's temperature-0 sweep shows v2 at
+  1.68 accepted per step at one request against v1's 1.71 (f35).
+- Window f35, same 41 requests for both: accepted per step 1.919 (v1, greedy, 3 drafts) and
+  2.211 (v2, sampled, 4 drafts), decode 339.7 → 387.9 tok/s.
+
+**Draft length per batch size.** MTP drafts with `num_speculative_tokens_per_batch_size`
+(upstream): a list of `[min batch, max batch, drafts]`.
+- 2026-12-07, Qwen's updated MTP weights, same windows, two interleaved runs per arm,
+  temperature-0 sweep: the new weights at 2 drafts against the old ones +6.8% / −1.1% /
+  +7.0% / +5.1% at 1 / 2 / 4 / 8 requests, accepted per step at one request 1.147 → 1.292.
+  3 drafts against 2: +6.8% at one request, −6.6% at 4 and −2.8% at 8. A table of 3 drafts
+  at 1–2 requests and 2 from 3 up against a fixed 2: +6.7% / −2.6% / +2.4% / +5.5%. That
+  table was v1.
+- Per-position acceptance with greedy drafts at 3 drafts: 0.763, 0.587, 0.469 (f1); the 4th
+  position with sampled drafts accepted 0.385 for +0.56 ms of step (f11).
+- Sampled drafts, 4 drafts at one request: 371.2 and 368.9 tok/s against 360.1 with 3 (f10,
+  f11; one run each). 5 drafts: +1.4% over 4 (369.7 vs 364.7), inside the noise, 5th position
+  0.302, Chinese prose slower: not taken (f12, f13).
+- At 2 requests (f13, two interleaved runs each, aggregate tok/s): 3 sampled drafts 280,
+  4 sampled drafts 275, greedy 269; 4 drafts add 1.1 ms of step. 3 and 4 sit inside the 4%
+  run-to-run spread. Production runs 4 at 1–2 requests and 2 from 3 up
+  (`[[1,2,4],[3,512,2]]`).
+
+**The other v2 switches, one at a time** (one request unless stated; each against the build
+before it, so the gains do not add exactly across windows):
+
+| Switch | What it does | Result | Window |
+|---|---|---|---|
+| `VLLM_MEOW_DRAFT_VOCAB` | draft lm_head cut to 65,536 tokens (FR-Spec style), NVFP4 | step −0.35 ms, about +4%; per call 216 → 66 µs (unit test, one card) | f7 |
+| `VLLM_MEOW_GDN_SPLIT` | GDN multi-token verify split over up to 4 CTAs per head on SM86, bit-identical | step 8.20 → 8.07 ms, +1.4% | f8 |
+| `VLLM_MEOW_EXACT_HEAD` | target lm_head: INT8 upper bound for every row, top 63 per rank exact in BF16, full-row fallback | step 8.65 → 8.41 ms, 375.3 → 388.5 tok/s (+3.5%); 4 requests +3%; 0.03–0.08% of rows fall back (20–25 ms each) | f15 (two pairs) |
+| `VLLM_MEOW_MTP_FC_REPL` | MTP `fc_embedding` / `fc_hidden` whole on each rank | 381.6 → 390.9 tok/s, step −0.2 ms; all-gathers per step 13 → 5 | f17 (two pairs) |
+| `VLLM_MEOW_IPC_AG` | draft and head all-gathers, rank-0 broadcasts through FlashInfer's PCIe IPC all-gather | step 8.21 → 8.19 ms (noise), 388.7 → 394.4 tok/s; NCCL kernels per step 7 → 0 | f20 |
+| `VLLM_MEOW_AR_COMBINE` | TP all-reduce fused into the next hyper-connection combine + RMSNorm | 871,791 fused calls compared, 0 differ in any bit (f25); step −0.14 / −0.12 ms, 390.8 → 399.0 and 390.7 → 402.5 tok/s | f26 (two pairs) |
+
+- The first AR-combine kernel was bit-identical but 0.38–0.43 ms slower per step (f25): the
+  IPC addresses came in as plain integers, so the compiler emitted one 2-byte PCIe write per
+  element. Passing the buffers as aligned tensors (16-byte stores) fixed it. A two-stage
+  buffer version stalled the engine once on a cold page cache (a rank that ran ahead had its
+  push wiped by the peer's reset); three stages fixed it at the same cost.
+- Tried and not taken: INT8 drafter weights (no gain, changes the drafter; f18, f19); a
+  12-bit lossless packing of the largest dense weights (step −0.125 ms but KV pool −12.7%
+  with the BF16 copy kept, f22); the hyper-connection pre-mix in one launch (bit-identical,
+  19–23 µs against 16 µs for the two kernels).
+
+**Fused MoE round 4.** `VLLM_MEOW_MOE_FUSED_V4=<mask>` passes a bit mask to the fused MoE
+kernel's build. Bit 32 L2-prefetches the shared expert's down weights after the router barrier,
+only in the small-M (≤ 8 rows) instance. On one RTX 3090, 40 layers in one CUDA graph, random
+weights, uniform routing (2026-12-08), µs per step against round 3: M = 1 about −3%, M = 2
+−2.3%, M = 4 −2.1% (skewed routing −1.1%), M = 8 −0.9%, above 8 the same SASS. Bit 64 (split
+gate/up in two K halves) was +18% at M = 1 and was dropped; bits 4 and 8 (more loads in
+flight) were slower at M ≤ 4. The estimate for a one-request decode step is about 0.5%; it was
+not timed alone in the engine and is part of v2 as measured in f35.
+
+**The scheduler race (`AssertionError: Chained block copies`).** Two four-request replays of
+our traffic on v1 flags stopped the engine with this assertion in the test windows of
+2026-12-11 (2 of 5 runs); v2 had 0 of 2 there. The cause was found on a CPU rig and the
+guard went into v2 before the swap.
+- **Mechanism.** A new request whose prefix-cache hit ends inside a 1,088-token block gets a
+  copy-on-write (CoW) block of its own. When its first chunk ends on that block's boundary, the
+  CoW block is cached under the full block's hash at schedule time, before the step that
+  writes it has run. A second request with the same tokens through that block, scheduled in
+  the same schedule call, hits the CoW block and queues a copy out of it. Both copies
+  (parent → first sibling → second sibling) land in one step's copy list and the worker
+  asserts, which stops the engine. Conditions: the two requests enter one schedule call, both
+  share a cached prefix whose tail lies inside a block and share tokens past its end, and each
+  adds more than one step of prompt (4,352 tokens). The recurrent (GDN) groups have their own
+  "block cached this step" guard, but under sparse state retention they cache no state at that
+  boundary, so nothing refused the second request.
+- **Second form, no assertion.** A request can also copy out of a plain new block that the
+  same schedule call took for a running request, before the step fills it: no assertion, and
+  the second request's context gets unwritten slots.
+- **Reproduced on CPU.** The real Scheduler, KV cache manager and block pool of the frozen v1
+  build, fake workers and a fake LMCache server, production scheduling arguments:
+
+  | Workload | Without the guard | With the guard |
+  |---|---|---|
+  | scripted, two siblings adding 6,000 tokens each, 12 runs | 12 chains | 0 |
+  | scripted, siblings adding 2,400 tokens (one step), 12 runs | 0 | not run |
+  | 81 replayed requests × 20 seeds, arrivals as recorded | 2 chains | 0, all 1,620 requests finish, 0.5% fewer tokens scheduled |
+  | the same, arrivals bunched | 43 chains + 3 silent copies | 0 and 0, all 1,620 requests finish, 0.9% fewer tokens scheduled |
+
+  A slot-level model of the blocks' contents found 46 wrong first reads in the bunched runs
+  (the 43 chains and the 3 silent copies), 0 with the guard, and no third kind on this workload.
+- **Guard.** The block pool records the blocks taken since the schedule call began; a request
+  whose partial hit ends in one of them waits one schedule call (`VLLM_MEOW_COW_GUARD`, on by
+  default). On the real engine with a script that sends a parent, a long blocker and two
+  identical siblings at once: guard off, the first attempt took the engine down with the
+  assertion on both ranks (f36); guard on, 10 of 10 attempts alive and a four-request replay
+  81 of 81 (f34). Step at one request 8.13–8.19 ms with the guard, 8.18 ms without (f37).
+- **Upstream.** vLLM PR #69899 ("Track unmaterialized blocks in BlockPool to prevent
+  same-step CoW hazards", merged 2026-12-10) fixes both forms; it marks blocks when they are
+  keyed in the step, where ours marks blocks taken in the call. PR #67451 (open) proposes the
+  same deferral as ours. Both CoW code paths are upstream code, not our patches.
+- **Live v1 never hit it.** 0 assertion lines in the engine journal from 2026-12-05 13:31 to
+  the swap; the request records show 3 pairs with the chain's timing, and an exact
+  tokenization of their stored prompts showed none of them shared tokens far enough.
+
+**Long prompts: decode stays flat to 254K tokens** (f35, one request, prompts of 16K, 64K,
+128K and 254K tokens, outputs of 1K / 4K / 8K, server-default sampling, one run per cell).
+v1 decoded 300–380 tok/s and v2 332–429 tok/s at every length, with no downward trend from
+16K to 254K. The cells move with draft acceptance: v2's one losing cell (64K × 4K, −2.3%) had
+1.95 accepted per step against 2.58 at 64K × 8K. Time to first token was 1.5–1.8 s at 16K and
+27.2–28.9 s at 254K (8,800–10,700 prompt tok/s); v2 took 2.7–10% longer in this run, which
+repeat runs elsewhere did not show (within 2%), so no prefill claim either way.
+
+**CPU load next to the engine** (f35, the replay at one request on a shorter set of 41
+requests; busy-loop processes on the 5900X's 24 hardware threads, started next to the engine;
+the machine also carried its usual other work, 1-minute load about 8–18):
+
+| Added load | v1 tok/s | v1 step | v1 accepted | v2 tok/s | v2 step | v2 accepted | v2 vs v1 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| none | 339.7 | 8.56 ms | 1.919 | 387.9 | 8.24 ms | 2.211 | +14.2% |
+| 24 processes at nice 19 | 326.8 | 8.80 ms | 1.889 | 394.3 | 8.47 ms | 2.355 | +20.6% |
+| 12 processes at nice 0 | 320.3 | 8.75 ms | 1.812 | 387.2 | 8.47 ms | 2.289 | +20.9% |
+| 24 processes at nice 0 | 281.4 | 10.31 ms | 1.913 | 319.5 | 10.32 ms | 2.311 | +13.5% |
+
+- Step cost against no load: 24 at nice 19 +2.8% (both); 12 at nice 0 +2.2% (v1) and +2.7%
+  (v2); 24 at nice 0 +20.4% (v1) and +25.2% (v2).
+- At the full load v2's step equals v1's (10.32 vs 10.31 ms), so its lead (+13.5%) comes from
+  accepted tokens per step alone. The 0.32 ms step lead v2 has with the CPU free is gone at
+  that load; which part of the step the load slowed was not measured.
+- The +20% rows are acceptance, not load: the same 41 requests accepted 1.81–1.92 (v1) and
+  2.21–2.36 (v2) per step across the four levels, which is sampling, not the load.
+- One run per cell. Keep the engine's host threads off a saturated CPU: niced background work
+  costs about 3%, the same work at normal priority on every thread about a fifth.
 
 ---
 
