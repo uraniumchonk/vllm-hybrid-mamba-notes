@@ -850,6 +850,15 @@ The cause was found on a CPU rig and the guard went into v2 before the swap.
   identical siblings at once: guard off, the first attempt took the engine down with the
   assertion on both ranks (f36); guard on, 10 of 10 attempts alive and a four-request replay
   81 of 81 (f34). Step at one request 8.13–8.19 ms with the guard, 8.18 ms without (f37).
+- **Gap found after the first publication (same day).** The guard marks a block when it is
+  taken from the pool. With speculative decoding the scheduler allocates `num_lookahead_tokens`
+  more slots, so a prefill chunk that ends on a block boundary also takes the next block, and the
+  chunk that fills it keys it one or more schedule calls later. A new request whose partial hit
+  ends in that block, looked up in the keying call, is not held: a silent copy of unwritten slots.
+  Reproduced on the CPU rig with a scripted third request; 0 events of that shape in the live
+  engines' logs (a week of v1, the first hour of v2). Marking a block also when its hash is
+  inserted, as upstream #69899 does, closes it; that one-line addition passed the CPU checks and
+  is not live yet.
 - **Upstream.** vLLM PR #69899 ("Track unmaterialized blocks in BlockPool to prevent
   same-step CoW hazards", merged 2026-12-10) fixes both forms; it marks blocks when they are
   keyed in the step, where ours marks blocks taken in the call. PR #67451 (open) proposes the
