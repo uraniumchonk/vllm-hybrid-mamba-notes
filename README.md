@@ -1,6 +1,6 @@
 # vLLM hybrid Mamba / GDN field notes
 
-Benchmarks, configurations, and failure modes for hybrid Gated DeltaNet models on vLLM + LMCache (**2× RTX 3090, TP2 over PCIe with peer-to-peer through a switch, no NVLink**). Last updated **2026-12-05**.
+Benchmarks, configurations, and failure modes for hybrid Gated DeltaNet models on vLLM + LMCache (**2× RTX 3090, TP2 over PCIe with peer-to-peer through a switch, no NVLink**). Last updated **2026-12-11**.
 
 > **Companion repo:** Patch files, per-patch cards, and the coding-agent porting guide live in [llm-engine-qwen-optimization](https://github.com/uraniumchonk/llm-engine-qwen-optimization) (`qwen4-35b-a3b/` and `qwen3.8-27b/`). This repo holds the detailed measurements and history.
 
@@ -8,23 +8,73 @@ Benchmarks, configurations, and failure modes for hybrid Gated DeltaNet models o
 
 | Section | Era | What's inside |
 |---|---|---|
-| [**Qwen4-35B-A3B**](#qwen4-35b-a3b-live-since-2026-12-05) | **Live**<br>*(since 2026-12-05)* | Upstream vs patches (1–8 req), step-time ladder, typev2 vs 27B,<br>FP8 vs BF16 PLE, long-context LMCache, KV pool, MoE noise floor |
+| [**Qwen4-35B-A3B**](#qwen4-35b-a3b-live-since-2026-12-05-v2-since-2026-12-11) | **Live**<br>*(since 2026-12-05;<br>v2 since 2026-12-11)* | v2 vs v1 (replay, typev2, long prompts to 254K), upstream vs patches (1–8 req),<br>step-time ladder, typev2 vs 27B, FP8 vs BF16 PLE, long-context LMCache, KV pool, MoE noise floor |
 | [**Traps on this stack**](#traps-on-this-stack) | Ongoing | Build, torch.compile, profiler, and determinism pitfalls |
 | [**Qwen3.8-27B stack**](#qwen38-27b-stack-patch-set-v2-2026-11-28--2026-12-05) | Previous<br>*(2026-08 → 12-05)* | Patch set v2 results, LMCache, and earlier unpatched<br>TP2/TP4/P2P/drafter sweeps (folded) |
 | [**History & older reports**](#history) | Archive | Chronological stack timeline, HTML reports, and [FIELD_NOTES.md](FIELD_NOTES.md) |
 
 ---
 
-## Qwen4-35B-A3B (live since 2026-12-05)
+## Qwen4-35B-A3B (live since 2026-12-05, v2 since 2026-12-11)
 
 On **2026-12-05 at 07:47**, Qwen4-35B-A3B replaced Qwen3.8-27B on the same two RTX 3090s:
 - **Architecture:** 35B MoE (256 routed experts, 8 routed + 1 shared active ≈ 3B), 40 layers repeating `3 GDN + 1 QSA` sparse attention, 1 MTP layer, and an n-gram embedding table (PLE).
 - **Storage layout:** 20.5 GB FP8 PLE table read from NVMe every step off the critical path instead of sitting in GPU memory or host RAM.
-- **Patches:** [llm-engine-qwen-optimization/qwen4-35b-a3b](https://github.com/uraniumchonk/llm-engine-qwen-optimization/tree/main/qwen4-35b-a3b) (one card per patch).
+- **Patches:** [llm-engine-qwen-optimization/qwen4-35b-a3b](https://github.com/uraniumchonk/llm-engine-qwen-optimization/tree/main/qwen4-35b-a3b) (one card per patch); the v2 patches are in [`qwen4-35b-a3b/vllm/pr71659-23ead69`](https://github.com/uraniumchonk/llm-engine-qwen-optimization/tree/main/qwen4-35b-a3b/vllm/pr71659-23ead69).
+
+On **2026-12-11 at 06:05** the stack became **v2**. Names used below:
+- **v1** = production from 2026-12-05 to 2026-12-11. It is the 2026-12-05 stack measured further down plus three changes made on 2026-12-06 to 12-08: Qwen's updated MTP weights of 2026-12-07 (quantized like the checkpoint), 3 draft tokens at 1–2 requests and 2 from 3 up (greedy drafts), and two LMCache connector fixes.
+- **v2** = production since 2026-12-11. Same model folder, LMCache and serving flags. MTP drafts 4 tokens at 1–2 requests and 2 from 3 up, sampled from the draft distribution cut to each request's top-k / top-p and checked by block verification. 11 new switches (kernels, lm_heads, communication; listed in the configuration block) and a guard against a scheduler race that could stop the engine (`AssertionError: Chained block copies`). Every change keeps the target model's output distribution. Findings: [FIELD_NOTES §11c](FIELD_NOTES.md#11c-qwen4-35b-a3b-v2-drafting-kernels-and-a-scheduler-race-2026-12-08-to-2026-12-11).
+
+### v2 against v1 (window f35, 2026-12-11)
+
+Test window f35 (2026-12-11 06:15–06:45): v1 first, then v2, each a fresh engine on the production model folder with the same empty test LMCache pair; nothing else loaded on the GPUs. **One run per version.** The machine carried its usual other work (1-minute load about 8–18), as live traffic does.
+
+**Sampled replay of our own traffic** (41 recorded agent requests, each at its own sampling settings; one request at a time, no added load). Decode tok/s = output tokens after the first / decode time, pooled over the 41 requests:
+
+| Version | Decode tok/s | Step | Accepted draft tokens / step |
+|---|---:|---:|---:|
+| v1 (3 greedy drafts) | 339.7 | 8.56 ms | 1.919 |
+| **v2** (4 sampled drafts) | **387.9** *(+14.2%)* | **8.24 ms** | **2.211** |
+
+v2's step is shorter even though it drafts one token more, and it accepts 15% more draft tokens per step. The replay and the tables below are the v2-vs-v1 comparison. The temperature-0 sweep further down compares with window 37 and does not show what v2 does to sampled traffic.
+
+![Qwen4-35B-A3B typev2, v1 vs v2: decode tok/s at 1 request, aggregate tok/s at 4 and 8 requests](images/qwen4_35b_typev2_v1_vs_v2_20261211.svg)
+
+**Output types (`typev2`)**, 256 max tokens, temperature 0, thinking off, 2 repeats in one run (mean shown). `1 req` = per-stream decode tok/s; `4 req` / `8 req` = aggregate tok/s of the batch (TTFT included):
+
+| Type | 1 req, v1 → v2 | 4 req, v1 → v2 | 8 req, v1 → v2 |
+|---|---:|---:|---:|
+| **numeric** | 483.2 → **646.4** *(+33.8%)* | 1,090.5 → **1,171.8** *(+7.4%)* | 1,702.7 → **1,869.5** *(+9.8%)* |
+| **code** | 435.3 → **534.7** *(+22.8%)* | 800.2 → **863.9** *(+8.0%)* | 1,309.1 → **1,398.3** *(+6.8%)* |
+| **prose** | 251.9 → 259.0 *(+2.8%)* | 675.3 → 683.6 *(+1.2%)* | 1,055.2 → 1,093.2 *(+3.6%)* |
+| **mixed** | 307.8 → 324.4 *(+5.4%)* | 777.8 → 798.7 *(+2.7%)* | 1,234.8 → 1,225.7 *(−0.7%)* |
+| **realjob** † | 315.4 → 337.6 *(+7.0%)* | 481.1 → 504.2 *(+4.8%)* | 748.9 → 706.6 *(−5.6%)* |
+| **chitchat** † | 216.5 → 234.6 *(+8.4%)* | 389.5 → 343.0 *(−11.9%)* | 633.0 → 568.3 *(−10.2%)* |
+
+- At 1 request the aggregate (TTFT included) moves +29.0% numeric, +16.5% code, +5.0% mixed, +2.5% realjob, +2.2% prose, −8.8% chitchat; chitchat answers stop at 44–57 tokens, so its aggregate is mostly TTFT.
+- **† One run does not separate the builds for realjob and chitchat:** in other windows the same build's realjob and chitchat cells moved by up to about 30% between repeat runs, code and numeric by under 3%.
+
+![Qwen4-35B-A3B long prompts, v1 vs v2: decode tok/s at 16K-254K prompt tokens and time to first token](images/qwen4_35b_long_context_v1_vs_v2_20261211.svg)
+
+**Long prompts**, one request, prompts of 16,374 / 65,527 / 131,062 / 253,885 tokens, output forced to 1K / 4K / 8K tokens, server-default sampling (temperature 0.7, top-p 0.88, top-k 20). Decode tok/s, accepted draft tokens per step in parentheses:
+
+| Prompt | Output 1K, v1 → v2 | Output 4K, v1 → v2 | Output 8K, v1 → v2 |
+|---:|---:|---:|---:|
+| **16K** | 300.0 *(1.58)* → **332.0** *(1.84)* | 319.7 *(1.73)* → **387.1** *(2.25)* | 333.0 *(1.84)* → **371.8** *(2.14)* |
+| **64K** | 317.3 *(1.74)* → **384.5** *(2.29)* | 355.2 *(2.06)* → 347.2 *(1.95)* | 360.4 *(2.10)* → **425.3** *(2.58)* |
+| **128K** | 331.3 *(1.89)* → **377.3** *(2.27)* | 353.7 *(2.09)* → 361.6 *(2.13)* | 379.4 *(2.31)* → **419.0** *(2.64)* |
+| **254K** | 349.7 *(2.11)* → 355.1 *(2.16)* | 352.3 *(2.12)* → **395.7** *(2.54)* | 348.0 *(2.09)* → **429.0** *(2.76)* |
+
+- **Decode does not fall with context length** on either version: 300–380 tok/s for v1 and 332–429 for v2 from 16K to 254K. v2 is ahead in 11 of 12 cells (+1.5% to +23.3%); 64K × 4K is −2.3%, where v2's draft acceptance was lower in this run.
+- **One run per cell:** single decode cells moved by up to about 20% between repeat runs in other windows, mostly with acceptance on sampled output. Read the rows, not one cell.
+- **Time to first token** (3 requests per prompt size): 16K v1 1.53–1.60 s, v2 1.59–1.76 s; 64K 6.40–6.52 / 6.59–6.96 s; 128K 13.19–13.34 / 13.56–13.88 s; 254K 27.18–27.46 / 28.13–28.92 s. That is 9,200–10,700 prompt tok/s for v1 and 8,800–10,300 for v2, so v2 was 2.7–10% slower here. In repeat runs elsewhere the two were within 2%, so this run makes no claim about prefill either way.
 
 ### Upstream vs our patches, 1 to 8 requests
 
-![Qwen4-35B-A3B on 2x RTX 3090: upstream vs our patches, tok/s at 1-8 requests](images/qwen4_35b_toks_upstream_vs_patches_20261205.svg)
+![Qwen4-35B-A3B on 2x RTX 3090: upstream, 12-05 patches, v1 and v2, tok/s at 1-8 requests (two test windows)](images/qwen4_35b_toks_upstream_v1_v2_20261211.svg)
+
+The chart joins two windows: window 37 (2026-12-05) for the three upstream-vs-patches arms, window f35 (2026-12-11) for v1 and v2. Compare bars within one window; between windows the machine and its load differ. The 2026-12-05 chart is still in [`images/`](images/qwen4_35b_toks_upstream_vs_patches_20261205.svg).
 
 Test window 37 (2026-12-05, all three arms in one window, one run per level). Aggregate tok/s with decode step time in parentheses:
 
@@ -37,11 +87,23 @@ Test window 37 (2026-12-05, all three arms in one window, one run per level). Ag
 
 - **No patches:** PR #71659 with only the `sm86` fix, NCCL P2P off, no custom all-reduce, MTP off, BF16 KV, upstream synchronous PLE read (short step, yields 1 token/step).
 - **Third-party README:** same build with MTP 1 and settings from [tonyd2wild/Qwen4-35B-A3B-RTX3090](https://github.com/tonyd2wild/Qwen4-35B-A3B-RTX3090) for cards without NVLink; 0.76–0.80 accepted draft tokens/step.
-- **Our patches:** production stack below with test LMCache attached; 1.15–1.20 accepted draft tokens/step. Without LMCache in the same window: `267.5 / 450.9 / 722.9 / 1,124.2 tok/s`. All three arms read the PLE table from the same NVMe.
+- **Our patches:** the 2026-12-05 production stack with test LMCache attached; 1.15–1.20 accepted draft tokens/step. Without LMCache in the same window: `267.5 / 450.9 / 722.9 / 1,124.2 tok/s`. All three arms read the PLE table from the same NVMe.
+
+Test window f35 (2026-12-11), the same sweep on v1 and v2, one run per level. Aggregate tok/s with decode step time and accepted draft tokens per step in parentheses:
+
+| Requests | v1<br>*(3 / 2 greedy drafts)* | v2<br>*(4 / 2 sampled drafts)* | v2 vs v1 |
+|---:|---:|---:|---:|
+| **1** | 322.3<br>*(8.08 ms, 1.71)* | **340.1**<br>*(7.39 ms, 1.68)* | +5.5% |
+| **2** | 488.5<br>*(9.17 ms, 1.59)* | 481.0<br>*(8.89 ms, 1.63)* | −1.5% |
+| **4** | 781.1<br>*(10.38 ms, 1.33)* | **817.5**<br>*(9.61 ms, 1.27)* | +4.7% |
+| **8** | 1,171.2<br>*(13.30 ms, 1.32)* | 1,171.2<br>*(12.43 ms, 1.20)* | 0.0% |
+
+- **This sweep runs at temperature 0, where v2's sampled drafts give back their gain.** Requests at temperature 0 lose about 10% with sampled drafts against greedy ones (measured during the v2 work); they were 1.6% of our traffic in the week before the swap. The sweep is here to compare with window 37, not to show what v2 does to sampled traffic: for that, see the replay, typev2 and long-prompt tables above.
+- v2's step is shorter at every level (−0.3 to −0.9 ms) although it drafts 4 tokens instead of 3 at 1–2 requests; acceptance at temperature 0 is close to v1's (higher at 2 requests, lower at 4 and 8). The shorter step comes from the new kernel, lm_head and communication switches, which this sweep does not separate.
 
 ### Step time per patch stage
 
-![Qwen4-35B-A3B decode step time per patch stage, 9.7 to 7.5 ms](images/qwen4_35b_step_time_by_stage_20261205.svg)
+![Qwen4-35B-A3B decode step time per patch stage and v2, 9.7 to 7.4 ms](images/qwen4_35b_step_time_by_stage_20261211.svg)
 
 One request, cumulative stages across test windows (chart labels rounded to 0.1 ms):
 
@@ -53,19 +115,21 @@ One request, cumulative stages across test windows (chart labels rounded to 0.1 
 | + small-M dense GEMM | 10 | 8.35 | 1.20 | 263.9 | 1 |
 | + fused MoE (≤ 16 tokens)<br>+ fused epilogues, PLE overlap | 18 | 7.67<br>*(7.66,&nbsp;7.68)* | 1.17–1.18 | 282.2<br>284.7 | 2 |
 | + fused MoE rounds 2 & 3 (≤ 32 tokens)<br>+ less host work between graphs | 28 | 7.47<br>*(7.47,&nbsp;7.48)* | 1.12–1.13 | 283.8<br>285.5 | 2 |
-| **Merged build, serving flags, test LMCache**<br>*(production)* | **37** | **7.49** | **1.17** | **290.2** | **1** |
+| Merged build, serving flags, test LMCache<br>*(2026-12-05 production)* | 37 | 7.49 | 1.17 | 290.2 | 1 |
+| **v2: MTP 4 at 1–2 requests, sampled drafts, 11 new switches,<br>scheduler guard** *(production since 2026-12-11)* | **f35** | **7.39** | **1.68** | **362.7** | **1** |
 
 - Window 3 predated the six-prompt sweep (1-request level ran only the code prompt, with PLE on a slower NVMe); windows 10+ cover all six prompts.
 - Row 3 changes three things together (async PLE reader, faster NVMe, MTP 1 → 2): MTP 2 lengthens the step slightly while increasing per-stream tok/s from 233.6 to 243.4.
 - Rows 6 and 7 run the same kernels; row 7 adds serving flags (`--max-num-seqs 8`, `--prefix-match-unit 64`, prefill graphs, LMCache).
+- Row 8 also changes the model's MTP weights (Qwen's 2026-12-07 update) and verifies 5 positions per step instead of 3, so its step carries more draft work than row 7's. Like the other rows it comes from the temperature-0 sweep, where v2 accepts fewer drafts than on sampled traffic (2.21 per step in the replay above).
 
 ### Setup & measurement details
 
 <details>
-<summary><strong>Production stack configuration &amp; model checkpoints</strong></summary>
+<summary><strong>Production stack configuration (v2, since 2026-12-11) &amp; model checkpoints</strong></summary>
 
 ```
-vLLM PR #71659 (Qwen4 MoE support; approved, not in a release on 2026-12-05), head 23ead69
+vLLM PR #71659 (Qwen4 MoE support; approved, not in a release on 2026-12-11), head 23ead69
   torch 2.14 + CUDA 13, FlashInfer 0.7.6
   + sm86 fix: the fused GDN decode kernel gets enable_pdl only when it is set (needed to start)
   ported from the 27B set:
@@ -73,6 +137,7 @@ vLLM PR #71659 (Qwen4 MoE support; approved, not in a release on 2026-12-05), he
   + text-only steps skip the multimodal embedding merge       VLLM_FAST_TEXT_EMBEDS=1
   + short prefill steps run GDN on one recurrent kernel       VLLM_GDN_SHORT_PREFILL_MAX=256
   + MTP draft tokens by local argmax on each TP rank          speculative-config use_local_argmax_reduction
+                                                              (v1 only; v2 samples its drafts, below)
   new for this model:
   + PLE rows read by native threads on a side stream          VLLM_MEOW_PLE_ASYNC=1, VLLM_MEOW_PLE_THREADS=32
   + PLE read overlapped with the rest of the step             VLLM_MEOW_PLE_OVERLAP=1
@@ -85,6 +150,24 @@ vLLM PR #71659 (Qwen4 MoE support; approved, not in a release on 2026-12-05), he
   + recurrent states released once LMCache stored them        VLLM_MEOW_KV_EVICT_STORED=1
   + state at the last chunk boundary exported for LMCache     VLLM_MEOW_KV_B4=1
   + reasoning-effort names and assistant prefill accepted     VLLM_MEOW_QWEN4_THINK=1, VLLM_MEOW_QWEN4_PREFILL=1
+  new in v2 (2026-12-11):
+  + MTP drafts sampled from the draft distribution cut to     VLLM_MEOW_DRAFT_TRUNC=1, VLLM_MEOW_DRAFT_FASTPROB=2,
+    the request's top-k / top-p, built in two kernels from    VLLM_MEOW_DRAFT_TOPK=1, VLLM_MEOW_DRAFT_TRUNC_KMAX=32
+    the top 32 candidates per TP rank
+  + draft lm_head cut to the 65,536 tokens our model emits    VLLM_MEOW_DRAFT_VOCAB=<token id list>
+    most (the target still verifies every draft)
+  + target lm_head: INT8 screen of all rows, top candidates   VLLM_MEOW_EXACT_HEAD=1
+    recomputed in BF16 with a proof, full row as fallback
+  + MTP input projections held whole on each TP rank          VLLM_MEOW_MTP_FC_REPL=1
+  + decode all-gathers and the rank-0 broadcasts through      VLLM_MEOW_IPC_AG=1
+    FlashInfer's PCIe IPC all-gather instead of NCCL
+  + TP all-reduce fused into the next hyper-connection        VLLM_MEOW_AR_COMBINE=1
+    combine + RMSNorm (bit-identical)
+  + GDN multi-token verify split over more CTAs on SM86       VLLM_MEOW_GDN_SPLIT=1
+  + fused MoE round 4, build mask 32 (shared-expert           VLLM_MEOW_MOE_FUSED_V4=32
+    prefetch in the small-M kernel)
+  + a prefix-cache hit ending inside a block taken in the     VLLM_MEOW_COW_GUARD (on by default)
+    same schedule call waits one step (Chained block copies)
   uncensored switch (E059 card in the patch repo, qwen4-35b-a3b/vllm/pr71659-23ead69;
   production runs it through unpublished research code):
   + refusal directions removed, second model name, a = 1.5    VLLM_MEOW_ABL_VEC=<heretic-ablation.safetensors>
@@ -95,9 +178,19 @@ LMCache 0.5.6 built from the sdist, multiprocess server, --separate-object-group
   + the 27B set: E014 (LMCACHE_MEOW_CKPT_K=4), E030, E033, E034
   + read locks taken again on retrieve                        LMCACHE_MEOW_RETRIEVE_RELOCK=1
   + recurrent states released after each store                LMCACHE_MEOW_EVICT_STORED=1
+  + connector fixes of 2026-12-06 and 12-08, set in the vLLM  LMCACHE_MEOW_OFFER_PIN=1, LMCACHE_MEOW_HIT_OFFER=1
+    process (not yet in the patch repo): states are stored only
+    from blocks handed over in the same step and pinned until
+    written; a request that starts on a GPU prefix hit at a
+    chunk boundary also offers the state at that boundary
 target   Tech2wild/Qwen4-35B-A3B-W4A16-FP8PLE: routed experts INT4 (group 32), PLE table FP8,
-         everything else BF16; --engram-config.disk_offload true, PLE table on a WD SN850X NVMe
-spec     MTP, 2 draft tokens, index_share_for_mtp_iteration true
+         everything else BF16; --engram-config.disk_offload true, PLE table on a WD SN850X NVMe;
+         since 2026-12-07 with Qwen's updated MTP weights (experts INT4 group 32 like the rest) and
+         the zh_hant component of LPFchan/Qwen4-35B-A3B-Multilingual-Fix-LoRA merged into lm_head
+spec     MTP, index_share_for_mtp_iteration true; 4 draft tokens at 1-2 requests, 2 from 3 up
+         (num_speculative_tokens_per_batch_size [[1,2,4],[3,512,2]]);
+         draft_sample_method probabilistic, rejection_sample_method block
+         (2026-12-05: 2 draft tokens; 2026-12-07 to 12-11: 3 at 1-2 requests, 2 from 3 up, greedy)
 KV cache BF16; max-model-len 262144 / max-num-seqs 8 / gpu-memory-utilization 0.92 /
          max-num-batched-tokens 4352
 prefix   --prefix-match-unit 64, --prefix-cache-retention-interval 4352,
@@ -111,7 +204,7 @@ graphs   prefill CUDA graphs at 16 sizes from 1 to 512 tokens
 | Official release | [Qwen/Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) |
 | DFlash2 drafter *(typev2 comparison only)* | [RadixArk/Qwen4-35B-A3B-Dflash2](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2) |
 
-The target's code and tokenizer files are the official ones; its `config.json` differs from the BF16 release only in the quantization block and the PLE dtype.
+The target's code and tokenizer files are the official ones; its `config.json` differs from the BF16 release only in the quantization block and the PLE dtype. The production folder since 2026-12-07 (v1 and v2) adds two changes: the MTP layer from Qwen's "Update MTP weights (1207)" commit of the official release, quantized the same way, and the `zh_hant` component of [LPFchan/Qwen4-35B-A3B-Multilingual-Fix-LoRA](https://huggingface.co/LPFchan/Qwen4-35B-A3B-Multilingual-Fix-LoRA) v2.0 merged into `lm_head` (it lowers Simplified-Chinese tokens in Traditional-Chinese answers). The 2026-12-05 numbers on this page come from the checkpoint as published; the v1 and v2 numbers from the production folder.
 
 </details>
 
@@ -121,8 +214,10 @@ The target's code and tokenizer files are the official ones; its `config.json` d
 - **Machine:** 2× RTX 3090 24 GB on PCIe without NVLink, TP2, both cards at a 300 W limit, Ryzen 9 5900X, 125 GB RAM. No other GPU, card count, or machine.
 - **GPU interconnect:** P2P on through a PCIe Gen4 switch (Broadcom PEX88096), NVIDIA open kernel modules 610.43.02 with the GeForce P2P patch; about 26 GB/s per direction. Setup, gains and traps: [hardware/pcie-p2p.md](https://github.com/uraniumchonk/llm-engine-qwen-optimization/blob/main/hardware/pcie-p2p.md).
 - **Test windows:** each window is one session with the live server stopped and arms run back-to-back, numbered from the evening of 2026-12-04 to 07:33 on 2026-12-05. Changes are compared within a single window where possible. Same-arm variance reached up to 6.6% between windows (windows 2 vs 3, 1 request) and 3.8% within one window (window 18).
+- **v2 windows:** the v2 work ran its own series of windows, f1 to f37 (2026-12-10 to 12-11). Window f35 is the public v1-vs-v2 run: 2026-12-11 06:15–06:45, v1 then v2, one run each, no unpublished code switched on. The FIELD_NOTES numbers of other f windows are marked with their window.
 - **Speed sweep:** the six prompts from [tonyd2wild/Qwen4-35B-A3B-RTX3090](https://github.com/tonyd2wild/Qwen4-35B-A3B-RTX3090) (code, prose, a list, arithmetic, product text, translation), each behind a random prefix so prefix cache never helps; 512 output tokens, `ignore_eos`, temperature 0, thinking off. At `n` concurrent requests the sweep runs `ceil(6/n)` rounds covering all six prompts. Aggregate tok/s = all output tokens / wall time (TTFT included); one run per level unless noted.
-- **Step time:** `1000 × (1 + accepted draft tokens per step) / per-stream decode tok/s`, from the same sweep. MTP 2 verifies 3 positions per step; MTP 1 verifies 2.
+- **Step time:** `1000 × (1 + accepted draft tokens per step) / per-stream decode tok/s`, from the same sweep. MTP 2 verifies 3 positions per step; MTP 1 verifies 2. In the sampled replay, step time = decode time / number of draft steps.
+- **Sampled replay (v1 vs v2):** 41 requests recorded from our own agent traffic (prompts and sampling settings as sent; not published), replayed one at a time against a fresh engine; the same 41 for both versions.
 
 </details>
 
@@ -195,9 +290,12 @@ Teacher-forced top-5 logprobs on frozen token IDs (bench: 885 tokens; chat: 7,30
 | Setup | Model | KV dtype | Max len | Seqs | Util | LMCache | Pool tokens |
 |---|---|---|---:|---:|---:|---|---:|
 | **35B production**<br>*(window 37)* | Qwen4-35B-A3B | BF16 | 262,144 | 8 | 0.92 | attached | **597,328** |
+| **35B v1**<br>*(window f35)* | Qwen4-35B-A3B | BF16 | 262,144 | 8 | 0.92 | attached | 583,418 |
+| **35B v2**<br>*(window f35)* | Qwen4-35B-A3B | BF16 | 262,144 | 8 | 0.92 | attached | **561,182** |
 | **27B v2**<br>*(2026-12-02)* | Qwen3.8-27B | FP8 | 256,000 | 6 | 0.86 | off | 462,666 |
 
 - Start-log readings (not a controlled comparison; settings differ beyond the model).
+- v2 gives up 22,236 tokens (3.8%) against v1 in the same window; the memory its new buffers and the fourth draft position take was not broken down.
 - **Why BF16 KV on 35B:** FP8 KV expanded the pool to 995,039 tokens (at 0.94 without LMCache, window 25), but slowed decode by **5.6 / 7.5 / 7.9 / 8.8%** at 1 / 2 / 4 / 8 requests (window 20, 2 runs per arm).
 
 ### MoE determinism floor
@@ -213,7 +311,8 @@ Two runs of the same build diverge far more on 35B MoE than on dense 27B:
 - More than 8 concurrent requests in decision runs; preemption.
 - Thinking mode on (every sweep ran with thinking off).
 - Task benchmarks (quality here is NLL and KL5 on short passages and chat replies).
-- FP8 KV with LMCache in production; DFlash2 with our candidate flags or a calibrated drafter.
+- FP8 KV with LMCache in production; DFlash2 with a drafter calibrated on our traffic.
+- v1 vs v2 at more than one run per version on public code only (window f35 is one run).
 - Most rows are single runs (see spread notes in *How these numbers were taken*).
 
 ---
@@ -226,6 +325,7 @@ Two runs of the same build diverge far more on 35B MoE than on dense 27B:
 - **`torch.compile` AOT cache keys on source, not env vars:** switches read at trace time stay frozen in the cached graph; read switches at run time.
 - **`nsys` node-level tracing distortion:** stretched a 27.6 ms step to 35.7 ms on vLLM 0.28.0. Trust kernel times from `nsys`, take wall step times without the profiler.
 - **CPU contention:** background CPU load adds 2–3 ms per step—check `uptime` and `top` before measuring.
+- **CPU contention on the 35B:** busy processes on all 24 hardware threads at normal priority lengthened the one-request step by 20% (v1) and 25% (v2); the same 24 at nice 19, or 12 at normal priority, cost 2–3% (window f35, [FIELD_NOTES §11c](FIELD_NOTES.md#11c-qwen4-35b-a3b-v2-drafting-kernels-and-a-scheduler-race-2026-12-08-to-2026-12-11)).
 - **Compile-cache & instance variance (27B):** same tree + same compile cache gives bit-identical greedy logits across restarts; a fresh cache reads top-20 KL ~4.5e-4. On 2026-11-28, the same v1 build on live vs test instances also differed (973 tokens, top-1 99.38%, KL 4.52e-4, step 18.08 vs 18.27 ms; cause not examined). Compare two versions on one kind of instance.
 
 ---
@@ -462,7 +562,8 @@ Chronological index of stacks and standalone reports:
 
 | Date | Stack | Where |
 |---|---|---|
-| **2026-12-05 →** | Qwen4-35B-A3B on vLLM PR #71659 + our patches, MTP 2, LMCache 0.5.6, TP2 | [Qwen4-35B-A3B](#qwen4-35b-a3b-live-since-2026-12-05) |
+| **2026-12-11 →** | Qwen4-35B-A3B **v2**: MTP 4 drafts at 1–2 requests / 2 from 3 up, sampled drafts with block verification,<br>11 new switches (lm_heads, kernels, communication, fused MoE round 4), scheduler guard; LMCache 0.5.6, TP2 | [v2 against v1](#v2-against-v1-window-f35-2026-12-11),<br>[FIELD_NOTES §11c](FIELD_NOTES.md#11c-qwen4-35b-a3b-v2-drafting-kernels-and-a-scheduler-race-2026-12-08-to-2026-12-11) |
+| **2026-12-05**<br>→ 12-11 | Qwen4-35B-A3B on vLLM PR #71659 + our patches, MTP 2, LMCache 0.5.6, TP2;<br>from 12-07 Qwen's updated MTP weights and 3 drafts at 1–2 requests (v1) | [Qwen4-35B-A3B](#qwen4-35b-a3b-live-since-2026-12-05-v2-since-2026-12-11) |
 | **2026-11-28**<br>→ 12-05 | vLLM 0.33.0 patch set v2 (v1 + E042–E047, E052, E053) + 10 switches,<br>LMCache 0.5.6 + E014/E030/E033/E034, TP2 | [Qwen3.8-27B stack](#qwen38-27b-stack-patch-set-v2-2026-11-28--2026-12-05) |
 | **2026-11-14**<br>→ 11-28 | vLLM 0.33.0 + E003/E005/E006/E031,<br>LMCache 0.5.6 + E014/E030/E033/E034, TP2 | [Qwen3.8-27B stack](#qwen38-27b-stack-patch-set-v2-2026-11-28--2026-12-05) |
 | **2026-11-04**<br>→ 11-13 | vLLM 0.33.0 + E003/E005/E006, LMCache 0.5.6 + E014, TP2 | [patch cards](https://github.com/uraniumchonk/llm-engine-qwen-optimization) |
