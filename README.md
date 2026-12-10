@@ -179,7 +179,7 @@ LMCache 0.5.6 built from the sdist, multiprocess server, --separate-object-group
   + read locks taken again on retrieve                        LMCACHE_MEOW_RETRIEVE_RELOCK=1
   + recurrent states released after each store                LMCACHE_MEOW_EVICT_STORED=1
   + connector fixes of 2026-12-06 and 12-08, set in the vLLM  LMCACHE_MEOW_OFFER_PIN=1, LMCACHE_MEOW_HIT_OFFER=1
-    process (not yet in the patch repo): states are stored only
+    process (not published): states are stored only
     from blocks handed over in the same step and pinned until
     written; a request that starts on a GPU prefix hit at a
     chunk boundary also offers the state at that boundary

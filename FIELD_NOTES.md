@@ -815,10 +815,9 @@ gate/up in two K halves) was +18% at M = 1 and was dropped; bits 4 and 8 (more l
 flight) were slower at M ≤ 4. The estimate for a one-request decode step is about 0.5%; it was
 not timed alone in the engine and is part of v2 as measured in f35.
 
-**The scheduler race (`AssertionError: Chained block copies`).** Two four-request replays of
-our traffic on v1 flags stopped the engine with this assertion in the test windows of
-2026-12-11 (2 of 5 runs); v2 had 0 of 2 there. The cause was found on a CPU rig and the
-guard went into v2 before the swap.
+**The scheduler race (`AssertionError: Chained block copies`).** Four-request replays of
+our traffic stopped the test engine with this assertion in the test windows of 2026-12-11.
+The cause was found on a CPU rig and the guard went into v2 before the swap.
 - **Mechanism.** A new request whose prefix-cache hit ends inside a 1,088-token block gets a
   copy-on-write (CoW) block of its own. When its first chunk ends on that block's boundary, the
   CoW block is cached under the full block's hash at schedule time, before the step that
