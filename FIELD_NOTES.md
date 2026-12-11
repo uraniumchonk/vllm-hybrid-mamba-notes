@@ -722,6 +722,10 @@ short passages and chat replies), a calibrated DFlash2 drafter.
 
 ## 11c. Qwen4-35B-A3B v2: drafting, kernels and a scheduler race (2026-12-08 to 2026-12-11)
 
+> **Status, 2026-12-11:** v2 ran in production from 06:05 to 07:54 and was rolled back after a report
+> of broken replies; live is v1 while the v2 sampling path is checked. The gains on sampled traffic in
+> this section rest on accepted tokens per step and are provisional until that check is done.
+
 Same machine and model as §11b. v1 and v2 are named in the README (Qwen4-35B-A3B section).
 "Window fN" is test window N of the v2 series: one session, live server stopped, arms back to
 back (README, How these numbers were taken). Unless a line says otherwise the measure is a
