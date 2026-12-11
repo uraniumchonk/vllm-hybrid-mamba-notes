@@ -111,7 +111,7 @@ The chart shows the two ends: the upstream build without patches from **window 3
 
 ### Step time per patch stage
 
-![Qwen4-35B-A3B decode step time per patch stage and v2, 9.7 to 7.4 ms](images/qwen4_35b_step_time_by_stage_20261211.svg)
+![Qwen4-35B-A3B decode step time per patch stage: 9.7 to 7.5 ms (merged build, 2026-12-05); v2 7.4 ms, rolled back](images/qwen4_35b_step_time_by_stage_20261211.svg)
 
 One request, cumulative stages across test windows (chart labels rounded to 0.1 ms):
 
