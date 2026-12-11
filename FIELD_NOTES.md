@@ -18,6 +18,10 @@ section Qwen4-35B-A3B). Its bring-up notes are [§11b](#11b-qwen4-35b-a3b-bring-
 2026-12-11: the live stack is v2 (sampled MTP drafts with block verification, 11 new switches,
 a scheduler guard). What the v2 work found is [§11c](#11c-qwen4-35b-a3b-v2-drafting-kernels-and-a-scheduler-race-2026-12-08-to-2026-12-11).
 
+2026-12-12: the live stack is v2.1 since 06:18: v2 plus the guard completion of §11c, a split-K
+tile table for the QSA attention kernel on sm_86, a fitted correction folded into the draft
+lm_head, and LMCache L1 24 GiB instead of 48 (README, section Qwen4-35B-A3B).
+
 This is not an upstream design doc. It is what we measured, what
 broke, and which GitHub issues match. Numbers below are from the
 machine of that date unless marked otherwise.
@@ -723,7 +727,8 @@ short passages and chat replies), a calibrated DFlash2 drafter.
 ## 11c. Qwen4-35B-A3B v2: drafting, kernels and a scheduler race (2026-12-08 to 2026-12-11)
 
 > **Trap: two builds on one LMCache store (2026-12-11).** v2 went live at 06:05, was rolled back to
-> v1 at 07:54 after broken replies, and has been live again since 09:51.
+> v1 at 07:54 after broken replies, and was live again from 09:51 until v2.1 replaced it on
+> 2026-12-12 06:18 (on an emptied store, as below).
 > - What happens: the cached recurrent state (the GDN and PLE state pages) is laid out by the
 >   number of draft tokens, 3 in v1 and 4 in v2. LMCache's object key does not carry that layout,
 >   and both builds read one store, so each build restored state the other had written. v2's
@@ -875,6 +880,9 @@ The cause was found on a CPU rig and the guard went into v2 before the swap.
   engines' logs (a week of v1, the first hour of v2). Marking a block also when its hash is
   inserted, as upstream #69899 does, closes it; that one-line addition passed the CPU checks and
   is not live yet.
+- **Gap closed (2026-12-12).** The addition is live since 2026-12-12 06:18 (v2.1) and published
+  as patch 44 of the patch repo's 35B series. On the CPU rig with the scripted third request the
+  request now waits one call and copies from the written block.
 - **Upstream.** vLLM PR #69899 ("Track unmaterialized blocks in BlockPool to prevent
   same-step CoW hazards", merged 2026-12-10) fixes both forms; it marks blocks when they are
   keyed in the step, where ours marks blocks taken in the call. PR #67451 (open) proposes the
