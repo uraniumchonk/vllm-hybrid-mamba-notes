@@ -722,9 +722,21 @@ short passages and chat replies), a calibrated DFlash2 drafter.
 
 ## 11c. Qwen4-35B-A3B v2: drafting, kernels and a scheduler race (2026-12-08 to 2026-12-11)
 
-> **Status, 2026-12-11:** v2 ran in production from 06:05 to 07:54 and was rolled back after a report
-> of broken replies; live is v1 while the v2 sampling path is checked. The gains on sampled traffic in
-> this section rest on accepted tokens per step and are provisional until that check is done.
+> **Trap: two builds on one LMCache store (2026-12-11).** v2 went live at 06:05, was rolled back to
+> v1 at 07:54 after broken replies, and has been live again since 09:51.
+> - What happens: the cached recurrent state (the GDN and PLE state pages) is laid out by the
+>   number of draft tokens, 3 in v1 and 4 in v2. LMCache's object key does not carry that layout,
+>   and both builds read one store, so each build restored state the other had written. v2's
+>   decoding and sampling were not the cause (an in-engine audit of 43k tokens found 0 anomalies).
+> - How it shows: broken first replies on a cache hit, no error. Checked on purpose in a test
+>   window: a build restoring the other build's cached state gave broken first replies; on its
+>   own cache, none in 40.
+> - What to do: empty the LMCache store at every switch between builds (we do; v2 went live again
+>   on an empty store), or give each layout its own store. A key-level fix (the layout as a
+>   signature in the cache model name, plus an exact size check when a file is loaded from disk)
+>   is written and tested on CPU only; it is not in production.
+> - The numbers in this section stand: every arm of every window ran on its own freshly emptied
+>   test cache, so no measured run restored state of the other layout.
 
 Same machine and model as §11b. v1 and v2 are named in the README (Qwen4-35B-A3B section).
 "Window fN" is test window N of the v2 series: one session, live server stopped, arms back to
