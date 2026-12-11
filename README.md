@@ -225,8 +225,9 @@ spec     MTP, index_share_for_mtp_iteration true; 4 draft tokens at 1-2 requests
          (num_speculative_tokens_per_batch_size [[1,2,4],[3,512,2]]);
          draft_sample_method probabilistic, rejection_sample_method block
          (2026-12-05: 2 draft tokens; 2026-12-07 to 12-11: 3 at 1-2 requests, 2 from 3 up, greedy)
-KV cache BF16; max-model-len 262144 / max-num-seqs 8 / gpu-memory-utilization 0.92 /
-         max-num-batched-tokens 4352
+KV cache BF16; max-model-len 262144 / max-num-seqs 8 / gpu-memory-utilization 0.906 /
+         max-num-batched-tokens 4352; VLLM_SPARSE_INDEXER_MAX_LOGITS_MB=128
+         (0.92 and the 512 MiB default until 2026-12-12 07:46; see Traps on this stack)
 prefix   --prefix-match-unit 64, --prefix-cache-retention-interval 4352,
          kv_load_failure_policy recompute
 graphs   prefill CUDA graphs at 16 sizes from 1 to 512 tokens
@@ -356,6 +357,7 @@ Two runs of the same build diverge far more on 35B MoE than on dense 27B:
 - **LMCache 0.5.6 wheel vs torch 2.14:** PyPI's `lmcache.cuda_ops` is built for torch 2.13, fails to import on 2.14, and silently falls back to plain torch copies. Build 0.5.6 from the sdist against your torch.
 - **LMCache blend vs separate object groups:** 0.5.6 cannot combine blend mode with `--separate-object-groups`; GDN hybrids require separate object groups.
 - **Stored-state layout changes:** `VLLM_KV_GROUP_SIZE` and the MTP draft count both change what LMCache stores (the cached GDN and PLE state is laid out by the draft count), and its key carries neither. Give each layout a fresh L2 directory, or empty the store at every switch between builds: on 2026-12-11 two builds (3 and 4 drafts) sharing one store restored each other's state and gave broken first replies.
+- **QSA prefill workspace on 24 GB cards:** each prefill call asks for `VLLM_SPARSE_INDEXER_MAX_LOGITS_MB` (default 512) as one block; with 317–358 MiB free it failed and the engine exited (production 2026-12-06, nine test runs). The start-up profile touches the same budget, so lower both: 128 MiB with utilization 0.906 kept the KV pool at 561,182 tokens for 1.2% of prefill speed at 254K tokens ([numbers](https://github.com/uraniumchonk/llm-engine-qwen-optimization/blob/main/qwen4-35b-a3b/README.md#before-you-change-these-for-your-machine)).
 - **`torch.compile` AOT cache keys on source, not env vars:** switches read at trace time stay frozen in the cached graph; read switches at run time.
 - **`nsys` node-level tracing distortion:** stretched a 27.6 ms step to 35.7 ms on vLLM 0.28.0. Trust kernel times from `nsys`, take wall step times without the profiler.
 - **CPU contention:** check `uptime` and `top` before measuring. On 27B, background CPU load added 2–3 ms per step; on 35B (window f35, [FIELD_NOTES §11c](FIELD_NOTES.md#11c-qwen4-35b-a3b-v2-drafting-kernels-and-a-scheduler-race-2026-12-08-to-2026-12-11)), busy processes on all 24 hardware threads at normal priority lengthened the 1-req step by 20% (v1) and 25% (v2), while 24 at `nice 19` or 12 at normal priority cost 2–3%.
@@ -595,7 +597,7 @@ Chronological index of stacks and standalone reports:
 
 | Date | Stack | Where |
 |---|---|---|
-| **2026&#8209;12&#8209;12**<br>06:18 → | Qwen4-35B-A3B **v2.1**: v2 + guard completion,<br>QSA tile table for sm_86, fitted draft-head correction;<br>LMCache L1 24 GiB | [v2.1 against v2](#v21-against-v2-2026-12-12-one-session) |
+| **2026&#8209;12&#8209;12**<br>06:18 → | Qwen4-35B-A3B **v2.1**: v2 + guard completion,<br>QSA tile table for sm_86, fitted draft-head correction;<br>LMCache L1 24 GiB;<br>07:46: QSA prefill workspace 128 MiB, utilization 0.906 | [v2.1 against v2](#v21-against-v2-2026-12-12-one-session) |
 | **2026&#8209;12&#8209;11**<br>09:51 → 12&#8209;12 | Qwen4-35B-A3B **v2**: MTP 4 / 2 sampled drafts + block verify,<br>11 switches (lm_heads, kernels, IPC, MoE v4) + scheduler guard; LMCache 0.5.6, TP2;<br>a first run (06:05 → 07:54) was rolled back: the two builds shared LMCache state | • [v2 against v1](#v2-against-v1-window-f35-2026-12-11)<br>• [FIELD_NOTES §11c](FIELD_NOTES.md#11c-qwen4-35b-a3b-v2-drafting-kernels-and-a-scheduler-race-2026-12-08-to-2026-12-11) |
 | **2026&#8209;12&#8209;05**<br>→ 12&#8209;11 | Qwen4-35B-A3B on vLLM PR #71659 + patches, MTP 2, LMCache 0.5.6, TP2;<br>from 12-07 (v1): Qwen's updated MTP weights and 3 / 2 greedy drafts | [Qwen4-35B-A3B](#qwen4-35b-a3b-live-since-2026-12-05-v2-since-2026-12-11) |
 | **2026&#8209;11&#8209;28**<br>→ 12&#8209;05 | vLLM 0.33.0 patch set v2 (v1 + E042–E047, E052, E053) + 10 switches,<br>LMCache 0.5.6 + E014/E030/E033/E034, TP2 | [Qwen3.8-27B stack](#qwen38-27b-stack-patch-set-v2-2026-11-28--2026-12-05) |
